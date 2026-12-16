@@ -30,6 +30,52 @@ describe('osv adapter', () => {
   });
 });
 
+describe('osv severity parsing', () => {
+  const withSeverity = (max_severity: unknown) => ({
+    results: [
+      {
+        source: { path: '/repo/package-lock.json' },
+        packages: [
+          {
+            package: { name: 'pkg', version: '1.0.0', ecosystem: 'npm' },
+            groups: [{ ids: ['GHSA-xxxx-yyyy-zzzz'], ...(max_severity === undefined ? {} : { max_severity }) }],
+            vulnerabilities: [{ id: 'GHSA-xxxx-yyyy-zzzz' }],
+          },
+        ],
+      },
+    ],
+  });
+  const severityOf = (v: unknown) => {
+    const [f] = osvToFindings(withSeverity(v), 'x');
+    return { severity: f?.severity, score: f?.score };
+  };
+
+  it.each([
+    ['empty string', ''],
+    ['whitespace', '   '],
+    ['non-numeric text', 'abc'],
+    ['CVSS vector string', 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'],
+    ['partially numeric', '9.8abc'],
+    ['negative', '-1'],
+    ['above 10', '10.1'],
+    ['missing', undefined],
+    ['null', null],
+  ])('maps %s to unknown with no score', (_label, value) => {
+    expect(severityOf(value)).toEqual({ severity: 'unknown', score: undefined });
+  });
+
+  it.each([
+    ['9.8', 'critical', 9.8],
+    [' 7.5 ', 'high', 7.5],
+    [5.3, 'medium', 5.3],
+    ['0.1', 'low', 0.1],
+    ['0', 'info', 0],
+    ['10.0', 'critical', 10],
+  ])('maps valid score %j to %s', (value, severity, score) => {
+    expect(severityOf(value)).toEqual({ severity, score });
+  });
+});
+
 describe('gitleaks adapter', () => {
   it('never leaks secret values', () => {
     const f = gitleaksToFindings(load('gitleaks-sample.json'), 'repo-a');

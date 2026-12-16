@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Finding, type Scope } from '../core/schema.js';
-import { canonicalAdvisory, hash, severityFromScore, toRelPath, uniq } from '../core/util.js';
+import { canonicalAdvisory, hash, parseScore, severityFromScore, toRelPath, uniq } from '../core/util.js';
 
 // Only the fields we need. Unknown fields are ignored. Wrong shape fails loudly.
 const OsvOutput = z.object({
@@ -17,7 +17,7 @@ const OsvOutput = z.object({
                 .array(
                   z.object({
                     ids: z.array(z.string()),
-                    max_severity: z.union([z.string(), z.number()]).optional(),
+                    max_severity: z.union([z.string(), z.number()]).nullish(),
                   }),
                 )
                 .optional(),
@@ -68,7 +68,7 @@ export function osvToFindings(raw: unknown, repo: string, toolVersion?: string):
       const { name, version, ecosystem } = p.package;
       for (const g of p.groups ?? []) {
         const vulns = (p.vulnerabilities ?? []).filter((v) => g.ids.includes(v.id));
-        const score = g.max_severity === undefined ? NaN : Number(g.max_severity);
+        const score = parseScore(g.max_severity);
         const key = `sca|${ecosystem}|${name}|${version}|${canonicalAdvisory(g.ids)}`;
         findings.push(
           Finding.parse({
@@ -77,8 +77,8 @@ export function osvToFindings(raw: unknown, repo: string, toolVersion?: string):
             repo,
             category: 'sca',
             title: vulns.find((v) => v.summary)?.summary ?? g.ids[0] ?? 'vulnerability',
-            severity: Number.isFinite(score) ? severityFromScore(score) : 'unknown',
-            score: Number.isFinite(score) ? score : undefined,
+            severity: score === undefined ? 'unknown' : severityFromScore(score),
+            score,
             locations: [{ path: lockfile }],
             pkg: { ecosystem, name, version, scope: scopeOf(p.dependency_groups) },
             advisoryIds: g.ids,

@@ -17,6 +17,16 @@ export function severityFromScore(score: number): Severity {
   return 'info';
 }
 
+// Strict CVSS base score parser. Anything that is not a plain number in 0-10
+// (empty, text, vector strings, null, out of range) is undefined, never 0.
+export function parseScore(value: unknown): number | undefined {
+  let n: number;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(value)) n = Number(value);
+  else return undefined;
+  return Number.isFinite(n) && n >= 0 && n <= 10 ? n : undefined;
+}
+
 // Treat GHSA / CVE / other IDs of one advisory as one advisory.
 export function canonicalAdvisory(ids: string[]): string {
   return (
