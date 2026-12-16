@@ -13,7 +13,9 @@ import {
   type ToolId,
 } from '../core/ingest.js';
 import { SCANNERS } from '../adapters/registry.js';
+import type { Finding } from '../core/schema.js';
 import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
+import { formatScopeAttribution } from './format.js';
 import { loadScans } from './load.js';
 import { guardStdioErrors } from './stdio.js';
 
@@ -120,15 +122,15 @@ function summarize(report: IngestReport) {
   }
 
   // Fix-first: critical issues grouped by package, so one upgrade closes many rows.
-  const crit = new Map<string, { versions: string[]; advisories: string[]; repos: string[]; fixed: string[]; scopes: string[] }>();
+  const crit = new Map<string, { versions: string[]; advisories: string[]; repos: string[]; fixed: string[]; findings: Finding[] }>();
   for (const f of sca.filter((x) => x.severity === 'critical')) {
     const name = f.pkg?.name ?? '?';
-    const cur = crit.get(name) ?? { versions: [], advisories: [], repos: [], fixed: [], scopes: [] };
+    const cur = crit.get(name) ?? { versions: [], advisories: [], repos: [], fixed: [], findings: [] };
     cur.versions.push(f.pkg?.version ?? '?');
     cur.advisories.push(...f.advisoryIds.filter((i) => i.startsWith('GHSA-')));
     cur.repos.push(f.repo);
     cur.fixed.push(...f.fixedIn);
-    cur.scopes.push(f.pkg?.scope ?? '?');
+    cur.findings.push(f);
     crit.set(name, cur);
   }
   if (depOk > 0) {
@@ -140,7 +142,7 @@ function summarize(report: IngestReport) {
           versions: uniq(c.versions).join(', '),
           advisories: uniq(c.advisories).length,
           repos: uniq(c.repos).map((x) => safeText(x)).join(', '),
-          scope: uniq(c.scopes).join(', '),
+          scope: formatScopeAttribution(c.findings),
           fixedIn: uniq(c.fixed).slice(0, 4).join(', '),
         }))
         .sort((a, b) => b.advisories - a.advisories),
