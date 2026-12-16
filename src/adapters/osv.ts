@@ -66,6 +66,7 @@ export function osvToFindings(raw: unknown, repo: string, toolVersion?: string):
     const lockfile = toRelPath(res.source.path);
     res.packages.forEach((p, pi) => {
       const { name, version, ecosystem } = p.package;
+      const scope = scopeOf(p.dependency_groups);
       (p.groups ?? []).forEach((g, gi) => {
         const advisory = canonicalAdvisory(g.ids);
         // A group that would become a finding but has no usable id cannot be identified.
@@ -87,8 +88,8 @@ export function osvToFindings(raw: unknown, repo: string, toolVersion?: string):
             title: vulns.find((v) => v.summary)?.summary ?? advisory,
             severity: score === undefined ? 'unknown' : severityFromScore(score),
             score,
-            locations: [{ path: lockfile }],
-            pkg: { ecosystem, name, version, scope: scopeOf(p.dependency_groups) },
+            locations: [{ path: lockfile, scope }],
+            pkg: { ecosystem, name, version, scope },
             advisoryIds: uniq(g.ids.map((i) => i.trim()).filter((i) => i !== '')).sort(byCodeUnit),
             fixedIn: fixedVersions(vulns, name),
             sources: [{ tool: 'osv-scanner', toolVersion }],

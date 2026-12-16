@@ -18,7 +18,7 @@ export const Finding = z.object({
   score: z.number().optional(),
   confidence: z.enum(['high', 'medium', 'low']).optional(),
   locations: z
-    .array(z.object({ path: z.string(), startLine: z.number().int().optional() }))
+    .array(z.object({ path: z.string(), startLine: z.number().int().optional(), scope: Scope.optional() }))
     .default([]),
   pkg: z
     .object({ ecosystem: z.string(), name: z.string(), version: z.string(), scope: Scope })

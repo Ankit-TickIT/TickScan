@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { osvToFindings } from '../src/adapters/osv.js';
 import { loadScans } from '../src/cli/load.js';
+import { groupByKey, hasScopeConflict, identityHash, locationScopes, mergeFindings } from '../src/core/dedup.js';
+import { Finding } from '../src/core/schema.js';
 import { canonicalAdvisory, escapeKeyPart } from '../src/core/util.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,4 +117,327 @@ describe('osv adapter: groups without a usable advisory id', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Merge rules
+// ---------------------------------------------------------------------------------------------
+
+type Overrides = Record<string, unknown>;
+const KEY = 'sca|npm|pkg|1.0.0|GHSA-a';
+const mk = (o: Overrides = {}): Finding =>
+  Finding.parse({
+    id: 'sca-x', key: KEY, repo: 'r', category: 'sca', title: 't', severity: 'high', score: 7.5,
+    locations: [{ path: 'package-lock.json', scope: 'prod' }],
+    pkg: { ecosystem: 'npm', name: 'pkg', version: '1.0.0', scope: 'prod' },
+    advisoryIds: ['GHSA-a'], fixedIn: [], sources: [{ tool: 'osv-scanner' }], ...o,
+  });
+const at = (path: string, scope?: string, startLine?: number) => ({ path, ...(scope && { scope }), ...(startLine !== undefined && { startLine }) });
+const bothOrders = (a: Finding, b: Finding): Finding => {
+  const ab = mergeFindings([a, b]);
+  const ba = mergeFindings([b, a]);
+  expect(ab).toEqual(ba);
+  expect(ab).toHaveLength(1);
+  return ab[0]!;
+};
+
+describe('merge: severity, score, title, confidence', () => {
+  it('highest severity wins and unknown is lowest, in either order', () => {
+    const m = bothOrders(mk({ severity: 'unknown', score: undefined }), mk({ severity: 'info', score: 0 }));
+    expect(m.severity).toBe('info');
+    expect(bothOrders(mk({ severity: 'unknown', score: undefined }), mk({ severity: 'low', score: 2 })).severity).toBe('low');
+    expect(bothOrders(mk({ severity: 'unknown', score: undefined }), mk({ severity: 'unknown', score: undefined })).severity).toBe('unknown');
+  });
+
+  it('score is the highest among findings with the winning severity', () => {
+    expect(bothOrders(mk({ score: 7.1 }), mk({ score: 8.9 })).score).toBe(8.9);
+    expect(bothOrders(mk({ score: undefined }), mk({ score: 7.5 })).score).toBe(7.5);
+    // a lower-severity finding's score never leaks into the winner
+    const m = bothOrders(mk({ severity: 'critical', score: undefined }), mk({ severity: 'high', score: 8.9 }));
+    expect(m).toMatchObject({ severity: 'critical' });
+    expect(m.score).toBeUndefined();
+  });
+
+  it('title comes from the winning severity, with a lexical tie-break', () => {
+    expect(bothOrders(mk({ severity: 'high', title: 'B title' }), mk({ severity: 'high', title: 'A title' })).title).toBe('A title');
+    expect(bothOrders(mk({ severity: 'low', title: 'A low title' }), mk({ severity: 'high', title: 'Z high title' })).title).toBe('Z high title');
+  });
+
+  it('confidence is the highest, and absent when no finding has one', () => {
+    expect(bothOrders(mk({ confidence: 'low' }), mk({ confidence: 'high' })).confidence).toBe('high');
+    expect(bothOrders(mk({ confidence: 'medium' }), mk({ confidence: 'low' })).confidence).toBe('medium');
+    expect(bothOrders(mk({ confidence: undefined }), mk({ confidence: 'low' })).confidence).toBe('low');
+    expect(bothOrders(mk(), mk()).confidence).toBeUndefined();
+  });
+});
+
+describe('merge: sources, locations and unions', () => {
+  it('keeps distinct (tool, toolVersion) pairs and drops only exact duplicates', () => {
+    const m = bothOrders(
+      mk({ sources: [{ tool: 'osv-scanner', toolVersion: '2.0' }, { tool: 'trivy' }] }),
+      mk({ sources: [{ tool: 'osv-scanner', toolVersion: '1.0' }, { tool: 'osv-scanner', toolVersion: '2.0' }, { tool: 'osv-scanner' }] }),
+    );
+    expect(m.sources).toEqual([
+      { tool: 'osv-scanner' },
+      { tool: 'osv-scanner', toolVersion: '1.0' },
+      { tool: 'osv-scanner', toolVersion: '2.0' },
+      { tool: 'trivy' },
+    ]);
+  });
+
+  it('keeps distinct (path, line, scope) records, sorted, and removes exact duplicates', () => {
+    const m = bothOrders(
+      mk({ locations: [at('b/lock.json', 'dev'), at('a/lock.json', 'prod', 3), at('a/lock.json', 'prod')] }),
+      mk({ locations: [at('a/lock.json', 'prod', 3), at('a/lock.json', 'dev', 3), at('b/lock.json')] }),
+    );
+    expect(m.locations).toEqual([
+      at('a/lock.json', 'prod'),
+      at('a/lock.json', 'dev', 3),
+      at('a/lock.json', 'prod', 3),
+      at('b/lock.json'),
+      at('b/lock.json', 'dev'),
+    ]);
+  });
+
+  it('advisory ids and fixed versions are sorted unions only', () => {
+    const m = bothOrders(
+      mk({ advisoryIds: ['GHSA-b', 'CVE-1'], fixedIn: ['10.0.0', '1.2.5'] }),
+      mk({ advisoryIds: ['CVE-1', 'GHSA-a'], fixedIn: ['9.0.0', '1.2.5'] }),
+    );
+    expect(m.advisoryIds).toEqual(['CVE-1', 'GHSA-a', 'GHSA-b']);
+    expect(m.fixedIn).toEqual(['1.2.5', '10.0.0', '9.0.0']); // lexical on purpose: no version selection here
+  });
+
+  it('does not mutate its input', () => {
+    const deepFreeze = <T>(o: T): T => {
+      Object.values(o as object).forEach((v) => typeof v === 'object' && v !== null && deepFreeze(v));
+      return Object.freeze(o);
+    };
+    const input = [deepFreeze(mk({ confidence: 'low' })), deepFreeze(mk({ locations: [at('x', 'dev')] }))];
+    expect(() => mergeFindings(input)).not.toThrow();
+  });
+});
+
+describe('merge: scope reconciliation (prod > unknown > optional > dev)', () => {
+  const scopeOfMerge = (a: string | undefined, b: string | undefined) =>
+    bothOrders(mk({ locations: [at('a/lock.json', a)] }), mk({ locations: [at('b/lock.json', b)] })).pkg!.scope;
+
+  it.each([
+    ['prod', 'dev', 'prod'],
+    ['prod', 'unknown', 'prod'],
+    ['prod', undefined, 'prod'],
+    ['unknown', 'optional', 'unknown'],
+    ['unknown', 'dev', 'unknown'],
+    ['optional', 'dev', 'optional'],
+    ['dev', 'dev', 'dev'],
+    ['optional', 'optional', 'optional'],
+    ['dev', undefined, 'unknown'], // a missing location scope is unknown, never assumed prod or dev
+    [undefined, undefined, 'unknown'],
+  ])('%s + %s -> %s', (a, b, expected) => {
+    expect(scopeOfMerge(a, b)).toBe(expected);
+  });
+
+  it('does not take the first finding\'s scope (dev lockfile vs prod lockfile in one repo)', () => {
+    const dev = mk({ locations: [at('a/lock.json', 'dev')], pkg: { ecosystem: 'npm', name: 'pkg', version: '1.0.0', scope: 'dev' } });
+    const prod = mk({ locations: [at('b/lock.json', 'prod')] });
+    expect(bothOrders(dev, prod).pkg!.scope).toBe('prod');
+  });
+
+  it('exposes per-location scopes and conflicts', () => {
+    const conflict = bothOrders(mk({ locations: [at('a', 'dev')] }), mk({ locations: [at('b', 'prod')] }));
+    expect(locationScopes(conflict)).toEqual(['dev', 'prod']);
+    expect(hasScopeConflict(conflict)).toBe(true);
+    expect(conflict.locations.map((l) => `${l.path}:${l.scope}`)).toEqual(['a:dev', 'b:prod']);
+    const agree = bothOrders(mk({ locations: [at('a', 'dev')] }), mk({ locations: [at('b', 'dev')] }));
+    expect(hasScopeConflict(agree)).toBe(false);
+    expect(locationScopes(mk({ locations: [at('a')] }))).toEqual(['unknown']);
+  });
+
+  it('a package finding without locations contributes its own pkg.scope', () => {
+    const noLoc = mk({ locations: [], pkg: { ecosystem: 'npm', name: 'pkg', version: '1.0.0', scope: 'dev' } });
+    expect(mergeFindings([noLoc])[0]!.pkg!.scope).toBe('dev');
+    expect(bothOrders(noLoc, mk({ locations: [at('x', 'optional')] })).pkg!.scope).toBe('optional');
+  });
+
+  it('findings without a package keep no scope', () => {
+    const secret = Finding.parse({
+      id: 's', key: 'secret|k', repo: 'r', category: 'secret', title: 't', severity: 'high', locations: [{ path: 'a.ts', startLine: 1 }],
+      sources: [{ tool: 'gitleaks' }],
+    });
+    expect(mergeFindings([secret, secret])[0]!.pkg).toBeUndefined();
+  });
+});
+
+describe('merge: repository-specific scope across repos', () => {
+  const a1 = mk({ repo: 'A', locations: [at('x/lock.json', 'prod')] });
+  const a2 = mk({ repo: 'A', locations: [at('y/lock.json', 'dev')] });
+  const b = mk({ repo: 'B', locations: [at('lock.json', 'dev')], pkg: { ecosystem: 'npm', name: 'pkg', version: '1.0.0', scope: 'dev' } });
+
+  it('never merges across repositories and keeps each repository\'s own scope', () => {
+    const merged = mergeFindings([b, a2, a1]);
+    expect(merged.map((f) => `${f.repo}:${f.pkg!.scope}`)).toEqual(['A:prod', 'B:dev']);
+    expect(hasScopeConflict(merged[0]!)).toBe(true);
+    expect(hasScopeConflict(merged[1]!)).toBe(false);
+  });
+
+  it('groupByKey keeps one group with per-repository scopes', () => {
+    const groups = groupByKey(mergeFindings([a1, a2, b]));
+    expect([...groups.keys()]).toEqual([KEY]);
+    expect(groups.get(KEY)!.map((f) => `${f.repo}:${f.pkg!.scope}`)).toEqual(['A:prod', 'B:dev']);
+  });
+});
+
+describe('identity collisions', () => {
+  const otherPkg = { ecosystem: 'npm', name: 'other', version: '2.0.0', scope: 'prod' };
+  const a = mk();
+  const b = mk({ pkg: otherPkg });
+  const c = mk({ category: 'secret', pkg: undefined, locations: [{ path: 'f.ts', startLine: 1 }] });
+
+  it.each([
+    ['different package', a, b],
+    ['different category', a, c],
+  ])('keeps findings with %s apart, with distinct stable ids', (_label, x, y) => {
+    const ab = mergeFindings([x, y]);
+    const ba = mergeFindings([y, x]);
+    expect(ab).toEqual(ba);
+    expect(ab).toHaveLength(2);
+    expect(new Set(ab.map((f) => f.id)).size).toBe(2);
+    expect(ab.every((f) => f.id.startsWith('sca-x~'))).toBe(true);
+    expect(ab.map((f) => f.id)).toEqual([x, y].map((f) => `sca-x~${identityHash(f)}`).sort());
+    // merging the merged output again changes nothing, including ids
+    expect(mergeFindings(ab)).toEqual(ab);
+  });
+
+  it('does not add an id suffix when there is no collision', () => {
+    expect(mergeFindings([a, mk(), mk({ key: 'other-key' })]).map((f) => f.id)).toEqual(['sca-x', 'sca-x']);
+  });
+
+  it('collisions are scoped to one repository', () => {
+    const merged = mergeFindings([a, mk({ repo: 'r2', pkg: otherPkg })]);
+    expect(merged.map((f) => f.id)).toEqual(['sca-x', 'sca-x']);
+  });
+
+  it('groupByKey does not regroup collided findings, within or across repositories', () => {
+    const within = groupByKey(mergeFindings([a, b]));
+    expect(within.size).toBe(2);
+    expect([...within.keys()].every((k) => k.startsWith(`${KEY}#identity:`))).toBe(true);
+    const across = groupByKey([a, mk({ repo: 'r2', pkg: otherPkg })]);
+    expect(across.size).toBe(2);
+    expect([...across.values()].every((g) => g.length === 1)).toBe(true);
+    expect(groupByKey([a, mk({ repo: 'r2' })]).get(KEY)).toHaveLength(2);
+  });
+
+  it('collision output order is deterministic', () => {
+    const order = mergeFindings([b, a]).map((f) => identityHash(f));
+    expect(order).toEqual([...order].sort());
+  });
+});
+
+describe('determinism properties', () => {
+  // mulberry32: small seeded PRNG so the shuffles are reproducible
+  const prng = (seed: number) => () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const shuffle = <T>(xs: T[], rnd: () => number): T[] => {
+    const out = [...xs];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  };
+
+  const conflicting = [
+    mk({ severity: 'high', score: 7.1, title: 'B', confidence: 'low', locations: [at('a', 'dev')], sources: [{ tool: 'osv-scanner', toolVersion: '1' }], advisoryIds: ['GHSA-a'], fixedIn: ['2.0.0'] }),
+    mk({ severity: 'high', score: 8.9, title: 'A', confidence: 'high', locations: [at('b', 'prod')], sources: [{ tool: 'osv-scanner', toolVersion: '2' }], advisoryIds: ['CVE-1'], fixedIn: ['10.0.0'] }),
+    mk({ severity: 'unknown', score: undefined, title: '0', locations: [at('c')], sources: [{ tool: 'trivy' }], advisoryIds: ['GHSA-b'] }),
+    mk({ severity: 'low', score: 2, title: 'C', confidence: 'medium', locations: [at('d', 'optional', 4)], sources: [{ tool: 'osv-scanner' }], fixedIn: ['9.0.0'] }),
+    mk({ severity: 'high', score: 8.9, title: 'A', locations: [at('b', 'prod')], sources: [{ tool: 'osv-scanner', toolVersion: '2' }] }),
+  ];
+
+  it('every permutation of a conflicting set merges to the same result', () => {
+    const expected = mergeFindings(conflicting);
+    expect(expected).toHaveLength(1);
+    expect(expected[0]).toMatchObject({ severity: 'high', score: 8.9, title: 'A', confidence: 'high' });
+    expect(expected[0]!.pkg!.scope).toBe('prod');
+    const all = permutations(conflicting);
+    expect(all).toHaveLength(120);
+    for (const p of all) expect(mergeFindings(p)).toEqual(expected);
+  });
+
+  // a larger multi-repository set with identity collisions, merged in many random orders
+  const rnd0 = prng(42);
+  const pick = <T>(xs: T[]): T => xs[Math.floor(rnd0() * xs.length)]!;
+  const big = Array.from({ length: 48 }, (_, i) => {
+    const key = pick(['K1', 'K2', 'K3', 'K4']);
+    const name = key === 'K2' ? pick(['p', 'q']) : 'p'; // K2 collides: two identities share one key
+    return mk({
+      key, repo: pick(['A', 'B', 'C']), pkg: { ecosystem: 'npm', name, version: '1.0.0', scope: 'prod' },
+      severity: pick(['critical', 'high', 'medium', 'low', 'info', 'unknown']), score: pick([undefined, 1, 5.5, 9.1]),
+      title: pick(['t1', 't2', 't3']), confidence: pick([undefined, 'low', 'high']),
+      locations: [at(`lock-${i % 5}.json`, pick(['prod', 'dev', 'optional', 'unknown', undefined]), pick([undefined, 1, 2]))],
+      sources: [{ tool: pick(['osv-scanner', 'trivy']), toolVersion: pick([undefined, '1', '2']) }],
+      advisoryIds: [pick(['GHSA-a', 'CVE-1', 'GHSA-b'])], fixedIn: [pick(['1.0.1', '10.0.0', '9.9.9'])],
+    });
+  });
+
+  it('random input orders give identical output, and output is sorted', () => {
+    const expected = mergeFindings(big);
+    expect(expected.length).toBeGreaterThan(3);
+    const rnd = prng(7);
+    for (let i = 0; i < 40; i++) expect(mergeFindings(shuffle(big, rnd))).toEqual(expected);
+    const order = expected.map((f) => `${f.repo}\u0000${f.key}`);
+    expect(order).toEqual([...order].sort());
+  });
+
+  it('is idempotent: merging merged output changes nothing', () => {
+    const once = mergeFindings(big);
+    expect(mergeFindings(once)).toEqual(once);
+    expect(mergeFindings(shuffle(once, prng(3)))).toEqual(once);
+  });
+
+  it('staged merging equals one-shot merging for any split', () => {
+    const expected = mergeFindings(big);
+    const rnd = prng(11);
+    for (let i = 0; i < 25; i++) {
+      const s = shuffle(big, rnd);
+      const cut = Math.floor(rnd() * s.length);
+      const staged = mergeFindings([...mergeFindings(s.slice(0, cut)), ...mergeFindings(s.slice(cut))]);
+      expect(staged).toEqual(expected);
+    }
+  });
+
+  it('groupByKey output is deterministic and collision-aware', () => {
+    const merged = mergeFindings(big);
+    const expected = [...groupByKey(merged)].map(([k, v]) => [k, v.map((f) => f.id)]);
+    const rnd = prng(5);
+    for (let i = 0; i < 20; i++) {
+      expect([...groupByKey(shuffle(merged, rnd))].map(([k, v]) => [k, v.map((f) => f.id)])).toEqual(expected);
+    }
+    // K2 has two identities, so its groups carry an identity suffix and none are mixed
+    const k2 = [...groupByKey(merged)].filter(([k]) => k.startsWith('K2'));
+    expect(k2.length).toBeGreaterThan(1);
+    for (const [, members] of k2) expect(new Set(members.map(identityHash)).size).toBe(1);
+  });
+});
+
+describe('osv adapter: per-location scope', () => {
+  const scoped = (dependency_groups?: string[]) =>
+    osvToFindings(
+      { results: [{ source: { path: '/repo/package-lock.json' }, packages: [{
+        package: { name: 'p', version: '1.0.0', ecosystem: 'npm' }, ...(dependency_groups && { dependency_groups }),
+        groups: [{ ids: ['GHSA-a'], max_severity: '5.0' }], vulnerabilities: [{ id: 'GHSA-a' }] }] }] },
+      'r',
+    )[0]!;
+
+  it.each([[['dev'], 'dev'], [['optional'], 'optional'], [['dev', 'optional'], 'dev'], [['peer'], 'unknown']])(
+    'records the scope %j on the lockfile location', (groups, expected) => {
+      const f = scoped(groups);
+      expect(f.locations).toEqual([{ path: 'package-lock.json', scope: expected }]);
+      expect(f.pkg!.scope).toBe(expected);
+    },
+  );
 });
