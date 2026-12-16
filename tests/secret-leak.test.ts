@@ -148,3 +148,27 @@ describe('secret canaries: error messages', () => {
     });
   });
 });
+
+describe('secret canaries: input hygiene paths', () => {
+  let dir: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'tickscan-canary-hygiene-'));
+    const rows = JSON.stringify(canaryRows);
+    writeFileSync(join(dir, 'gitleaks-ok.json'), rows);
+    writeFileSync(join(dir, 'gitleaks-bad id.json'), rows); // invalid repo id: must not be parsed
+    writeFileSync(join(dir, 'gitleaks-.json'), rows);
+    writeFileSync(join(dir, 'trivy-x.json'), 'CANARY_UNRECOGNISED'); // unrecognised: must not be opened
+    writeFileSync(join(dir, 'OSV-x.json'), rows);
+    writeFileSync(join(dir, 'x.sarif'), 'CANARY_SARIF');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each(['summarize', 'secrets'])('%s output contains no canary and reports the hygiene problems', (cmd) => {
+    const { out, status } = runCli([cmd, dir]);
+    expect(out).not.toContain(CANARY);
+    expect(out).toContain('INVALID_REPO_ID');
+    expect(out).toContain('(empty)');
+    expect(out).toContain('trivy-x.json');
+    expect(status).toBe(2);
+  });
+});

@@ -1,8 +1,8 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadScans } from '../src/cli/load.js';
 import { runCli } from './helpers/run-cli.js';
 import {
@@ -10,9 +10,17 @@ import {
   diagnosticLine,
   ingestExitCode,
   summarizeIngestion,
+  warningLines,
   type IngestReport,
   type IngestResult,
 } from '../src/core/ingest.js';
+
+// Spy on reads so tests can prove that unrecognised and invalid-id files are never opened.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
+const readPaths = () => vi.mocked(readFileSync).mock.calls.map((c) => String(c[0]));
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 const dirs: string[] = [];
@@ -181,7 +189,7 @@ describe('ingestion policy', () => {
     const mk = (status: IngestResult['status']): IngestResult => ({
       tool: 'gitleaks', repo: 'a', status, inputPath: 'x', findings: [], ...(status === 'success' ? { findingCount: 0 } : {}),
     });
-    const report = (...s: IngestResult['status'][]): IngestReport => ({ dir: 'd', repos: ['a'], results: s.map(mk) });
+    const report = (...s: IngestResult['status'][]): IngestReport => ({ dir: 'd', repos: ['a'], results: s.map(mk), warnings: [] });
 
     it('all not_run is not successful ingestion and exits 2', () => {
       const r = report('not_run', 'not_run');
@@ -313,5 +321,142 @@ describe('CLI: ingestion report, exit codes and stderr', () => {
     const r = runCli(args);
     expect(r.status).toBe(2);
     expect(r.stderr).toContain('Usage:');
+  });
+});
+
+describe('input hygiene: unrecognised files', () => {
+  beforeEach(() => {
+    vi.mocked(readFileSync).mockClear();
+  });
+
+  it('warns about unrecognised .json and .sarif names only, and never opens them', () => {
+    const names = ['OSV-upper.json', 'trivy-x.json', 'osv.json', 'x.sarif', 'X.JSON'];
+    const dir = makeDir({ 'osv-a.json': '{}', 'gl.toml': 'x', 'notes.txt': 'x', ...Object.fromEntries(names.map((n) => [n, 'CANARY_CONTENT'])) });
+    const r = loadScans(dir, ['osv-scanner']);
+    expect(r.warnings.map((w) => w.file)).toEqual(['OSV-upper.json', 'X.JSON', 'osv.json', 'trivy-x.json', 'x.sarif']);
+    expect(r.warnings.every((w) => w.code === 'UNRECOGNISED_FILE')).toBe(true);
+    expect(readPaths()).toEqual([join(dir, 'osv-a.json')]);
+  });
+
+  it('only considers scanners the command expects: secrets ignores osv files silently', () => {
+    const dir = makeDir({ 'gitleaks-a.json': '[]', 'osv-a.json': 'CANARY', 'osv-.json': 'CANARY', 'trivy-a.json': '{}' });
+    const r = loadScans(dir, ['gitleaks']);
+    expect(r.warnings.map((w) => w.file)).toEqual(['trivy-a.json']);
+    expect(r.results.map((x) => x.tool)).toEqual(['gitleaks']);
+    expect(readPaths()).toEqual([join(dir, 'gitleaks-a.json')]);
+  });
+
+  it('a directory with only unrecognised files is NO_INPUTS and still lists them', () => {
+    const r = loadScans(makeDir({ 'trivy-x.json': '{}' }), ['osv-scanner']);
+    expect(r.problem).toBe('NO_INPUTS');
+    expect(r.warnings.map((w) => w.file)).toEqual(['trivy-x.json']);
+  });
+
+  it('shows at most 10 names, then +N more', () => {
+    const warnings = Array.from({ length: 13 }, (_, i) => ({ code: 'UNRECOGNISED_FILE' as const, file: `f${i}.json` }));
+    const lines = warningLines(warnings, ['osv-<repo>.json']);
+    expect(lines.filter((l) => l.includes('unrecognised input file ignored'))).toHaveLength(10);
+    expect(lines).toContain('  - +3 more');
+    expect(lines.join('\n')).not.toContain('f10.json');
+    expect(warningLines([], ['x'])).toEqual([]);
+  });
+
+  it('sanitises and truncates displayed names', () => {
+    const text = warningLines([{ code: 'UNRECOGNISED_FILE', file: `a\u001b[31m${'z'.repeat(300)}.json` }], ['x']).join('\n');
+    expect(text).not.toContain('\u001b');
+    expect(text.length).toBeLessThan(400);
+  });
+
+  it('CLI: warnings are printed and do not change the exit code', () => {
+    const dir = makeDir({ 'osv-a.json': '{}', 'gitleaks-a.json': '[]', 'trivy-x.json': '{}' });
+    const r = runCli(['summarize', dir]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Warnings (these do not affect the exit code)');
+    expect(r.stdout).toContain('trivy-x.json');
+    expect(r.stdout).toContain('Expected file names: osv-<repo>.json, gitleaks-<repo>.json');
+    expect(r.stderr).toBe('');
+    // secrets lists only its own pattern
+    expect(runCli(['secrets', dir]).stdout).toContain('Expected file names: gitleaks-<repo>.json');
+  });
+});
+
+describe('input hygiene: repo id validation', () => {
+  beforeEach(() => {
+    vi.mocked(readFileSync).mockClear();
+  });
+
+  const invalid: Array<[string, string, string]> = [
+    ['empty', '', '(empty)'],
+    ['dot', '.', '.'],
+    ['double dot', '..', '..'],
+    ['leading dash', '-lead', '-lead'],
+    ['leading underscore', '_x', '_x'],
+    ['space', 'a b', 'a b'],
+    ['plus sign', 'a+b', 'a+b'],
+    ['101 characters', 'x'.repeat(101), `${'x'.repeat(40)}...`],
+  ];
+  it.each(invalid)('rejects %s without reading the file', (_label, id, shown) => {
+    const dir = makeDir({ 'osv-ok.json': '{}', [`osv-${id}.json`]: JSON.stringify([{ RuleID: 'CANARY_MUST_NOT_BE_READ' }]) });
+    const r = loadScans(dir, ['osv-scanner']);
+    const bad = r.results.find((x) => x.error?.code === 'INVALID_REPO_ID')!;
+    expect(bad).toMatchObject({ tool: 'osv-scanner', repo: shown, status: 'failed', findings: [] });
+    expect(bad.findingCount).toBeUndefined();
+    expect(r.repos).toEqual(['ok']);
+    expect(find(r, 'osv-scanner', 'ok').status).toBe('success');
+    expect(readPaths()).toEqual([join(dir, 'osv-ok.json')]);
+    expect(describeIngest(bad)).toBe('failed: INVALID_REPO_ID');
+    expect(JSON.stringify(r)).not.toContain('CANARY_');
+    // partial run: exit 2, or 0 with --allow-partial; never complete
+    expect(summarizeIngestion(r).complete).toBe(false);
+    expect(ingestExitCode(r, { allowPartial: false })).toBe(2);
+    expect(ingestExitCode(r, { allowPartial: true })).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('sanitises control characters in a rejected id', () => {
+    const dir = makeDir({ 'osv-ok.json': '{}', 'osv-x\u001b[31my.json': '{}' });
+    const bad = loadScans(dir, ['osv-scanner']).results.find((x) => x.error?.code === 'INVALID_REPO_ID')!;
+    expect(bad.repo).toBe('x [31my');
+    expect(bad.repo).not.toContain('\u001b');
+  });
+
+  it.each(['cpq-backend', 'repo.name', 'My_Repo', 'a', '9lives', 'x'.repeat(100)])('accepts valid id %s', (id) => {
+    const r = loadScans(makeDir({ [`osv-${id}.json`]: '{}' }), ['osv-scanner']);
+    expect(r.repos).toEqual([id]);
+    expect(find(r, 'osv-scanner', id).status).toBe('success');
+  });
+
+  it('only rejects ids for scanners the command expects', () => {
+    const dir = makeDir({ 'gitleaks-a.json': '[]', 'osv-.json': '{}', 'osv-a b.json': '{}' });
+    const r = loadScans(dir, ['gitleaks']);
+    expect(r.results.map((x) => `${x.tool}:${x.repo}:${x.status}`)).toEqual(['gitleaks:a:success']);
+    expect(ingestExitCode(r, { allowPartial: false })).toBe(0);
+    // the same files are failures for a command that expects OSV
+    const both = loadScans(dir, ['osv-scanner']);
+    expect(both.results.filter((x) => x.error?.code === 'INVALID_REPO_ID')).toHaveLength(2);
+  });
+
+  it('an invalid id on its own is a total failure, even with --allow-partial', () => {
+    const r = loadScans(makeDir({ 'osv-.json': '{}' }), ['osv-scanner']);
+    expect(r.problem).toBeUndefined();
+    expect(summarizeIngestion(r)).toMatchObject({ success: 0, failed: 1, usable: false });
+    expect(ingestExitCode(r, { allowPartial: true })).toBe(2);
+  });
+
+  it('CLI: a rejected id is shown, makes the run incomplete (exit 2), and --allow-partial keeps the warning', () => {
+    const dir = makeDir({ 'osv-a.json': '{}', 'gitleaks-a.json': '[]', 'osv-.json': '{}', 'gitleaks-bad id.json': '[]' });
+    const r = runCli(['summarize', dir]);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain('INCOMPLETE');
+    expect(r.stdout).toContain('(empty)');
+    expect(r.stdout).toContain('bad id');
+    expect(r.stdout).toContain('INVALID_REPO_ID');
+    expect(r.stderr).toContain('2 failed (exit 2)');
+
+    const p = runCli(['summarize', dir, '--allow-partial']);
+    expect(p.status).toBe(0);
+    expect(p.stdout).toContain('INCOMPLETE');
+    expect(p.stdout).toContain('INVALID_REPO_ID');
+    expect(p.stdout).toContain('--allow-partial is set');
+    expect(p.stderr).toContain('2 failed (exit 0)');
   });
 });

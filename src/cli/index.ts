@@ -7,10 +7,12 @@ import {
   problemMessage,
   safeText,
   summarizeIngestion,
+  warningLines,
   type IngestReport,
   type IngestSummary,
   type ToolId,
 } from '../core/ingest.js';
+import { SCANNERS } from '../adapters/registry.js';
 import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
 import { loadScans } from './load.js';
 
@@ -22,6 +24,11 @@ const result = (report: IngestReport, tool: ToolId, repo: string) =>
   report.results.find((r) => r.tool === tool && r.repo === repo);
 const inputsOf = (report: IngestReport, tool: ToolId) => report.results.filter((r) => r.tool === tool);
 const okOf = (report: IngestReport, tool: ToolId) => inputsOf(report, tool).filter((r) => r.status === 'success');
+// Valid repos first, then inputs rejected for an invalid repo id (shown under their sanitised id).
+const tableRepos = (report: IngestReport) => [
+  ...report.repos,
+  ...new Set(report.results.filter((r) => r.error?.code === 'INVALID_REPO_ID').map((r) => r.repo)),
+];
 
 // The status block always comes first so that a gap is never mistaken for a clean result.
 function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPartial: boolean): IngestSummary {
@@ -33,7 +40,7 @@ function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPar
   if (problem) console.log(problem);
   else {
     console.table(
-      report.repos.map((repo) => {
+      tableRepos(report).map((repo) => {
         const row: Record<string, string> = { repo: safeText(repo) };
         for (const tool of tools) {
           const r = result(report, tool, repo);
@@ -54,6 +61,8 @@ function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPar
     console.log('Results below cover only the inputs that were ingested. This is not a complete scan.');
     if (allowPartial) console.log('--allow-partial is set: the exit code is 0 although ingestion is incomplete.');
   }
+  const patterns = tools.map((t) => `${SCANNERS[t].filePrefix}-<repo>.json`);
+  for (const line of warningLines(report.warnings, patterns)) console.log(line);
   return s;
 }
 
@@ -71,7 +80,7 @@ function stderrSummary(s: IngestSummary, report: IngestReport, code: number): vo
 
 function summarize(report: IngestReport) {
   const raw = report.results.flatMap((r) => r.findings);
-  const repos = report.repos;
+  const repos = tableRepos(report);
   const rowFor = (repo: string, tool: ToolId, count: () => number) => {
     const r = result(report, tool, repo);
     return !r ? 'n/a' : r.status === 'success' ? count() : notIngestedLabel(r);

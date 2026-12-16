@@ -3,9 +3,12 @@ import { join } from 'node:path';
 import { ZodError } from 'zod';
 import { SCANNERS, type ScannerSource } from '../adapters/registry.js';
 import {
+  displayInvalidRepoId,
+  isValidRepoId,
   safeText,
   type IngestReport,
   type IngestResult,
+  type IngestWarning,
   type ToolId,
 } from '../core/ingest.js';
 import { jsonErrorPosition } from '../core/util.js';
@@ -14,9 +17,12 @@ const MAX_ISSUES = 5;
 
 // Repos are inferred from the scanner files that exist (<prefix>-<repo>.json), so a repo
 // with no files at all cannot be discovered until configuration lists the targets.
+// The id group is deliberately permissive here; it is validated separately so that an
+// invalid id is reported instead of silently skipped.
 const INPUT_FILE = new RegExp(
-  `^(?:${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.+)\\.json$`,
+  `^(${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.*)\\.json$`,
 );
+const SCANNER_LIKE = /\.(json|sarif)$/i;
 
 function errnoName(e: unknown): string {
   const code = (e as NodeJS.ErrnoException | undefined)?.code;
@@ -71,21 +77,60 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestRes
 
 // `tools` is the set of scanners the calling command expects. Only those inputs are read,
 // so a command never reports (or fails on) scanners it does not need.
+// Directory entries are only ever inspected by name here; unrecognised and invalid-id
+// files are never opened.
 export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
   let names: string[];
   try {
     names = readdirSync(dir).sort();
   } catch (e) {
     const missing = errnoName(e) === 'ENOENT';
-    return { dir, repos: [], results: [], problem: missing ? 'DIR_NOT_FOUND' : 'DIR_UNREADABLE' };
+    return {
+      dir,
+      repos: [],
+      results: [],
+      warnings: [],
+      problem: missing ? 'DIR_NOT_FOUND' : 'DIR_UNREADABLE',
+    };
   }
 
-  const repos = [...new Set(names.map((n) => INPUT_FILE.exec(n)?.[1]).filter((r): r is string => !!r))].sort();
-  if (repos.length === 0) return { dir, repos, results: [], problem: 'NO_INPUTS' };
+  const validRepos = new Set<string>();
+  const rejected: IngestResult[] = [];
+  const warnings: IngestWarning[] = [];
+  for (const name of names) {
+    const m = INPUT_FILE.exec(name);
+    if (!m) {
+      if (SCANNER_LIKE.test(name)) warnings.push({ code: 'UNRECOGNISED_FILE', file: name });
+      continue;
+    }
+    const id = m[2] ?? '';
+    if (isValidRepoId(id)) {
+      validRepos.add(id);
+      continue;
+    }
+    // Files of scanners this command does not expect are ignored, like any other command-irrelevant input.
+    const scanner = Object.values(SCANNERS).find((s) => s.filePrefix === m[1]);
+    if (scanner && tools.includes(scanner.tool)) {
+      rejected.push({
+        tool: scanner.tool,
+        repo: displayInvalidRepoId(id),
+        status: 'failed',
+        inputPath: join(dir, name),
+        error: { code: 'INVALID_REPO_ID' },
+        findings: [],
+      });
+    }
+  }
+
+  const repos = [...validRepos].sort();
+  if (repos.length === 0 && rejected.length === 0) {
+    return { dir, repos, results: [], warnings, problem: 'NO_INPUTS' };
+  }
 
   const results: IngestResult[] = [];
   for (const repo of repos) {
     for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo));
   }
-  return { dir, repos, results };
+  results.push(...rejected);
+  return { dir, repos, results, warnings };
 }

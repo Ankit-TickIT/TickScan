@@ -13,10 +13,17 @@ export type IngestErrorCode =
   | 'UNREADABLE'
   | 'INVALID_JSON'
   | 'INVALID_SHAPE'
-  | 'ADAPTER_ERROR';
+  | 'ADAPTER_ERROR'
+  | 'INVALID_REPO_ID';
 
 // Problems with the input directory itself, before any scanner file is considered.
 export type IngestProblem = 'DIR_NOT_FOUND' | 'DIR_UNREADABLE' | 'NO_INPUTS';
+
+// Warnings never affect the exit code. They only name files; file contents are never read.
+export interface IngestWarning {
+  code: 'UNRECOGNISED_FILE';
+  file: string;
+}
 
 export interface IngestResult {
   tool: ToolId;
@@ -33,8 +40,9 @@ export interface IngestResult {
 
 export interface IngestReport {
   dir: string;
-  repos: string[];
+  repos: string[]; // valid repo ids only; inputs with invalid ids appear in results as failed
   results: IngestResult[];
+  warnings: IngestWarning[];
   problem?: IngestProblem;
 }
 
@@ -51,6 +59,27 @@ export const safeText = (s: string, max = 200): string => {
   const clean = sanitize(s);
   return clean.length > max ? `${clean.slice(0, max)}...` : clean;
 };
+
+// Repo ids come from file names and end up in paths and reports, so they are allow-listed.
+export const REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+export const isValidRepoId = (id: string): boolean => REPO_ID.test(id);
+
+// Display form of a rejected repo id: sanitised and truncated, never the raw string.
+export const displayInvalidRepoId = (raw: string): string => (raw === '' ? '(empty)' : safeText(raw, 40));
+
+export const MAX_WARNING_FILES = 10;
+
+export function warningLines(warnings: readonly IngestWarning[], expectedPatterns: readonly string[]): string[] {
+  if (warnings.length === 0) return [];
+  const lines = ['Warnings (these do not affect the exit code):'];
+  for (const w of warnings.slice(0, MAX_WARNING_FILES)) {
+    lines.push(`  - unrecognised input file ignored: ${safeText(w.file, 120)}`);
+  }
+  const more = warnings.length - MAX_WARNING_FILES;
+  if (more > 0) lines.push(`  - +${more} more`);
+  lines.push(`  Expected file names: ${expectedPatterns.join(', ')}`);
+  return lines;
+}
 
 export function summarizeIngestion(report: IngestReport): IngestSummary {
   const count = (s: IngestStatus) => report.results.filter((r) => r.status === s).length;
