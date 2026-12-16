@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Finding, type Scope } from '../core/schema.js';
-import { canonicalAdvisory, hash, parseScore, severityFromScore, toRelPath, uniq } from '../core/util.js';
+import { byCodeUnit, canonicalAdvisory, escapeKeyPart, hash, parseScore, severityFromScore, toRelPath, uniq } from '../core/util.js';
 
 // Only the fields we need. Unknown fields are ignored. Wrong shape fails loudly.
 const OsvOutput = z.object({
@@ -62,32 +62,40 @@ function fixedVersions(vulns: { affected?: any[] }[], name: string): string[] {
 export function osvToFindings(raw: unknown, repo: string, toolVersion?: string): Finding[] {
   const parsed = OsvOutput.parse(raw);
   const findings: Finding[] = [];
-  for (const res of parsed.results) {
+  parsed.results.forEach((res, ri) => {
     const lockfile = toRelPath(res.source.path);
-    for (const p of res.packages) {
+    res.packages.forEach((p, pi) => {
       const { name, version, ecosystem } = p.package;
-      for (const g of p.groups ?? []) {
+      (p.groups ?? []).forEach((g, gi) => {
+        const advisory = canonicalAdvisory(g.ids);
+        // A group that would become a finding but has no usable id cannot be identified.
+        // Fail loudly instead of merging it into an "unknown" advisory.
+        if (advisory === undefined) {
+          throw new z.ZodError([
+            { code: 'custom', path: ['results', ri, 'packages', pi, 'groups', gi, 'ids'], message: 'no usable advisory id', input: undefined },
+          ]);
+        }
         const vulns = (p.vulnerabilities ?? []).filter((v) => g.ids.includes(v.id));
         const score = parseScore(g.max_severity);
-        const key = `sca|${ecosystem}|${name}|${version}|${canonicalAdvisory(g.ids)}`;
+        const key = ['sca', ecosystem, name, version, advisory].map(escapeKeyPart).join('|');
         findings.push(
           Finding.parse({
             id: `sca-${hash(`${repo}|${key}`, 10)}`,
             key,
             repo,
             category: 'sca',
-            title: vulns.find((v) => v.summary)?.summary ?? g.ids[0] ?? 'vulnerability',
+            title: vulns.find((v) => v.summary)?.summary ?? advisory,
             severity: score === undefined ? 'unknown' : severityFromScore(score),
             score,
             locations: [{ path: lockfile }],
             pkg: { ecosystem, name, version, scope: scopeOf(p.dependency_groups) },
-            advisoryIds: g.ids,
+            advisoryIds: uniq(g.ids.map((i) => i.trim()).filter((i) => i !== '')).sort(byCodeUnit),
             fixedIn: fixedVersions(vulns, name),
             sources: [{ tool: 'osv-scanner', toolVersion }],
           }),
         );
-      }
-    }
-  }
+      });
+    });
+  });
   return findings;
 }

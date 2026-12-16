@@ -27,15 +27,20 @@ export function parseScore(value: unknown): number | undefined {
   return Number.isFinite(n) && n >= 0 && n <= 10 ? n : undefined;
 }
 
-// Treat GHSA / CVE / other IDs of one advisory as one advisory.
-export function canonicalAdvisory(ids: string[]): string {
-  return (
-    ids.find((i) => i.startsWith('GHSA-')) ??
-    ids.find((i) => i.startsWith('CVE-')) ??
-    [...ids].sort()[0] ??
-    'unknown'
-  );
+export const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const advisoryFamily = (id: string): number => (/^GHSA-/i.test(id) ? 0 : /^CVE-/i.test(id) ? 1 : 2);
+
+// One advisory can arrive under several aliases in any order. Pick one id deterministically:
+// GHSA first, then CVE, then any other family, with a code-unit lexical tie-break.
+// Returns undefined when there is no usable id; callers must not invent a fallback identity.
+export function canonicalAdvisory(ids: readonly string[]): string | undefined {
+  const clean = uniq(ids.map((i) => i.trim()).filter((i) => i !== ''));
+  return clean.sort((a, b) => advisoryFamily(a) - advisoryFamily(b) || byCodeUnit(a, b))[0];
 }
+
+// Keys are '|' delimited, so '|' and '%' inside a component are percent-escaped.
+// Ordinary package names and versions are unchanged.
+export const escapeKeyPart = (s: string): string => s.replace(/[%|]/g, (c) => (c === '%' ? '%25' : '%7C'));
 
 // Scanners run in Docker see the repo at /repo. Store repo-relative POSIX paths.
 export function toRelPath(p: string, root = '/repo'): string {
