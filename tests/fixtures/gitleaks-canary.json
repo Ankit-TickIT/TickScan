@@ -1,0 +1,32 @@
+[
+  {
+    "RuleID": "aws-access-token",
+    "Description": "AWS Access Key",
+    "StartLine": 7,
+    "EndLine": 7,
+    "StartColumn": 1,
+    "EndColumn": 40,
+    "Match": "key = CANARY_MATCH_a1b2c3",
+    "Secret": "CANARY_SECRET_d4e5f6",
+    "File": "/repo/src/aws.ts",
+    "SymlinkFile": "",
+    "Commit": "CANARY_COMMIT_0a1b2c",
+    "Entropy": 4.2,
+    "Author": "CANARY_AUTHOR_Jane",
+    "Email": "CANARY_EMAIL@example.invalid",
+    "Date": "2026-01-01T00:00:00Z",
+    "Message": "oops CANARY_MESSAGE_g7h8i9",
+    "Tags": ["key", "CANARY_TAG_j0k1l2"],
+    "Fingerprint": "CANARY_FINGERPRINT_m3n4o5",
+    "UnexpectedFutureField": "CANARY_FUTURE_p6q7r8"
+  },
+  {
+    "RuleID": "generic-api-key",
+    "Description": "Generic API Key",
+    "StartLine": 9,
+    "EndLine": 9,
+    "Match": "token: CANARY_MATCH2_s9t0u1",
+    "Secret": "CANARY_SECRET2_v2w3x4",
+    "File": "/repo/src/aws.ts"
+  }
+]

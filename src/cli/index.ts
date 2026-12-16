@@ -4,14 +4,16 @@ import { osvToFindings } from '../adapters/osv.js';
 import { gitleaksToFindings } from '../adapters/gitleaks.js';
 import { groupByKey, mergeFindings } from '../core/dedup.js';
 import type { Finding } from '../core/schema.js';
-import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
+import { SEVERITY_RANK, parseJsonSafe, sanitize, uniq } from '../core/util.js';
 
 function readJson(path: string): unknown {
+  let text: string;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    text = readFileSync(path, 'utf8');
   } catch (e) {
-    throw new Error(`Cannot read ${path}: ${(e as Error).message}`);
+    throw new Error(`Cannot read ${sanitize(path)}: ${(e as NodeJS.ErrnoException).code ?? 'read error'}`);
   }
+  return parseJsonSafe(text, path);
 }
 
 // Expects scans/osv-<repo>.json and scans/gitleaks-<repo>.json
