@@ -2,7 +2,10 @@
   "name": "tickscan",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "vitest run",
     "dev": "tsx src/cli/index.ts",
