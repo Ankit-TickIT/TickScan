@@ -1,0 +1,40 @@
+import { createHash } from 'node:crypto';
+import type { Severity } from './schema.js';
+
+export const hash = (s: string, n = 12): string =>
+  createHash('sha256').update(s).digest('hex').slice(0, n);
+
+export const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 5, high: 4, medium: 3, low: 2, info: 1, unknown: 0,
+};
+
+// CVSS v3 bands
+export function severityFromScore(score: number): Severity {
+  if (score >= 9) return 'critical';
+  if (score >= 7) return 'high';
+  if (score >= 4) return 'medium';
+  if (score > 0) return 'low';
+  return 'info';
+}
+
+// Treat GHSA / CVE / other IDs of one advisory as one advisory.
+export function canonicalAdvisory(ids: string[]): string {
+  return (
+    ids.find((i) => i.startsWith('GHSA-')) ??
+    ids.find((i) => i.startsWith('CVE-')) ??
+    [...ids].sort()[0] ??
+    'unknown'
+  );
+}
+
+// Scanners run in Docker see the repo at /repo. Store repo-relative POSIX paths.
+export function toRelPath(p: string, root = '/repo'): string {
+  const norm = p.replace(/\\/g, '/');
+  if (norm === root) return '.';
+  return norm.startsWith(root + '/') ? norm.slice(root.length + 1) : norm.replace(/^\/+/, '');
+}
+
+export const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
+
+// Strip control characters before printing scanner-provided text.
+export const sanitize = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');

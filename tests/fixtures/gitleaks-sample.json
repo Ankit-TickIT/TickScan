@@ -1,0 +1,7 @@
+[
+  { "RuleID": "sendgrid-api-token", "Description": "SendGrid API token", "StartLine": 12, "EndLine": 12,
+    "Match": "FAKE_MATCH_SHOULD_NEVER_APPEAR", "Secret": "FAKE_SECRET_SHOULD_NEVER_APPEAR",
+    "File": "/repo/src/config/mail.ts", "Fingerprint": "/repo/src/config/mail.ts:sendgrid-api-token:12" },
+  { "RuleID": "generic-api-key", "Description": "Generic API Key", "StartLine": 3, "EndLine": 3,
+    "Match": "FAKE_MATCH_2", "Secret": "FAKE_SECRET_2", "File": "/repo/tests/data.ts" }
+]

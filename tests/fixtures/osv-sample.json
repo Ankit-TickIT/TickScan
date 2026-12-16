@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "source": { "path": "/repo/package-lock.json", "type": "lockfile" },
+      "packages": [
+        {
+          "package": { "name": "examplelib", "version": "1.2.3", "ecosystem": "npm" },
+          "dependency_groups": [],
+          "groups": [{ "ids": ["GHSA-aaaa-bbbb-cccc", "CVE-2099-0001"], "aliases": [], "max_severity": "9.8" }],
+          "vulnerabilities": [
+            {
+              "id": "GHSA-aaaa-bbbb-cccc",
+              "summary": "Fake critical issue in examplelib",
+              "affected": [
+                { "package": { "name": "examplelib", "ecosystem": "npm" },
+                  "ranges": [{ "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "1.2.5" }] }] }
+              ]
+            },
+            { "id": "CVE-2099-0001" }
+          ]
+        },
+        {
+          "package": { "name": "devtool", "version": "0.1.0", "ecosystem": "npm" },
+          "dependency_groups": ["dev"],
+          "groups": [{ "ids": ["GHSA-dddd-eeee-ffff"], "max_severity": "5.3" }],
+          "vulnerabilities": [{ "id": "GHSA-dddd-eeee-ffff", "summary": "Fake medium issue" }]
+        },
+        {
+          "package": { "name": "noscore", "version": "2.0.0", "ecosystem": "npm" },
+          "groups": [{ "ids": ["GHSA-gggg-hhhh-iiii"] }],
+          "vulnerabilities": [{ "id": "GHSA-gggg-hhhh-iiii" }]
+        }
+      ]
+    }
+  ]
+}
