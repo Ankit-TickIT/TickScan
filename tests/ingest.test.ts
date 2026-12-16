@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { loadScans } from '../src/cli/load.js';
+import { runCli } from './helpers/run-cli.js';
 import {
   describeIngest,
   diagnosticLine,
@@ -226,5 +227,91 @@ describe('diagnostics never contain scanner content', () => {
     expect(find(r, 'gitleaks', 'b').error?.detail).toContain('+');
     const text = r.results.map((x) => diagnosticLine(x)).join('\n') + JSON.stringify(r);
     expect(text).not.toContain('CANARY_');
+  });
+});
+
+describe('CLI: ingestion report, exit codes and stderr', () => {
+  const complete = () =>
+    makeDir({ 'osv-a.json': { fixture: 'osv-sample.json' }, 'gitleaks-a.json': { fixture: 'gitleaks-sample.json' } });
+
+  it('complete ingestion exits 0 with nothing on stderr', () => {
+    const r = runCli(['summarize', complete()]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Ingestion status: COMPLETE');
+    expect(r.stderr).toBe('');
+  });
+
+  it('a clean scan (success with zero findings) is shown as success, not as a gap', () => {
+    const dir = makeDir({ 'osv-a.json': '{}', 'gitleaks-a.json': '[]' });
+    const r = runCli(['summarize', dir]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('success (0 findings)');
+    expect(r.stdout).toContain('COMPLETE');
+    expect(r.stdout).not.toContain('missing');
+    const s = runCli(['secrets', dir]);
+    expect(s.status).toBe(0);
+    expect(s.stdout).toContain('No secrets found');
+  });
+
+  it('a missing scanner is never shown as zero findings', () => {
+    const dir = makeDir({ 'osv-a.json': { fixture: 'osv-sample.json' } });
+    const r = runCli(['summarize', dir]);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain('Ingestion status: INCOMPLETE');
+    expect(r.stdout).toContain(`gitleaks a: missing [${join(dir, 'gitleaks-a.json')}]`);
+    expect(r.stdout).toContain('no gitleaks results were ingested');
+    expect(r.stdout).not.toMatch(/Secrets \(.*\): 0 findings/);
+    expect(r.stderr).toContain('incomplete ingestion: 1 missing (exit 2)');
+  });
+
+  it('--allow-partial changes the exit code only, and the report stays incomplete', () => {
+    const dir = makeDir({ 'osv-a.json': { fixture: 'osv-sample.json' }, 'gitleaks-a.json': 'oops' });
+    const r = runCli(['summarize', dir, '--allow-partial']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('INCOMPLETE');
+    expect(r.stdout).toContain('failed: INVALID_JSON');
+    expect(r.stdout).toContain('--allow-partial is set');
+    expect(r.stderr).toContain('incomplete ingestion: 1 failed (exit 0)');
+    expect(runCli(['summarize', dir]).status).toBe(2);
+  });
+
+  it('secrets expects gitleaks only and does not report missing OSV inputs', () => {
+    const dir = makeDir({ 'gitleaks-a.json': { fixture: 'gitleaks-sample.json' } });
+    const r = runCli(['secrets', dir]);
+    expect(r.status).toBe(0);
+    expect(r.out).not.toContain('osv');
+    expect(r.out).not.toContain('missing');
+  });
+
+  it('total failure exits 2 even with --allow-partial', () => {
+    const dir = makeDir({ 'osv-a.json': '{}' });
+    for (const flags of [[], ['--allow-partial']]) {
+      const r = runCli(['secrets', dir, ...flags]);
+      expect(r.status).toBe(2);
+      expect(r.stdout).toContain('NO RESULTS');
+      expect(r.stdout).toContain('This is not a clean scan');
+      expect(r.stderr).toContain('no scanner results ingested');
+    }
+  });
+
+  it.each([
+    ['empty directory', () => makeDir({}), 'No scanner inputs found'],
+    ['missing directory', () => join(tmpdir(), 'tickscan-nope-xyz'), 'Input directory not found'],
+  ])('%s exits 2 with a clear message', (_label, mk, message) => {
+    const r = runCli(['summarize', mk(), '--allow-partial']);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain('NO RESULTS');
+    expect(r.out).toContain(message);
+  });
+
+  it.each([
+    ['no command', []],
+    ['unknown command', ['bogus']],
+    ['unknown flag', ['summarize', 'scans', '--nope']],
+    ['extra argument', ['summarize', 'scans', 'extra']],
+  ])('usage error (%s) exits 2', (_label, args) => {
+    const r = runCli(args);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('Usage:');
   });
 });

@@ -1,29 +1,17 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { gitleaksToFindings } from '../src/adapters/gitleaks.js';
 import { osvToFindings } from '../src/adapters/osv.js';
 import { mergeFindings } from '../src/core/dedup.js';
+import { runCli } from './helpers/run-cli.js';
 
 const CANARY = 'CANARY_';
-const CLI = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const canaryRows = JSON.parse(
   readFileSync(new URL('./fixtures/gitleaks-canary.json', import.meta.url), 'utf8'),
 ) as unknown[];
-
-function runCli(dir: string, cmd: 'summarize' | 'secrets') {
-  const r = spawnSync(process.execPath, ['--import', 'tsx', CLI, cmd, dir], {
-    cwd: ROOT,
-    encoding: 'utf8',
-    env: { ...process.env, NO_COLOR: '1' },
-  });
-  return { out: `${r.stdout}\n${r.stderr}`, status: r.status };
-}
 
 function errorText(fn: () => unknown): string {
   try {
@@ -57,14 +45,17 @@ describe('secret canaries: CLI output', () => {
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+  // summarize expects OSV too, so a gitleaks-only directory is a partial ingestion (exit 2).
   it('summarize prints findings without canary text', () => {
-    const { out, status } = runCli(dir, 'summarize');
-    expect(status).toBe(0);
+    const { out, status } = runCli(['summarize', dir]);
+    expect(status).toBe(2);
     expect(out).toContain('aws-access-token');
+    expect(out).toContain('INCOMPLETE');
     expect(out).not.toContain(CANARY);
   });
+  // secrets expects only gitleaks, so the same directory is complete.
   it('secrets prints findings without canary text', () => {
-    const { out, status } = runCli(dir, 'secrets');
+    const { out, status } = runCli(['secrets', dir]);
     expect(status).toBe(0);
     expect(out).toContain('aws-access-token');
     expect(out).not.toContain(CANARY);
@@ -89,18 +80,51 @@ describe('secret canaries: error messages', () => {
 
     it.each(corrupt)('%s', (_label, body) => {
       writeFileSync(join(dir, 'gitleaks-bad.json'), body);
-      const { out } = runCli(dir, 'summarize');
-      expect(out).not.toContain(CANARY);
-      expect(out).toContain('gitleaks-bad.json');
-      expect(out).toContain('invalid JSON');
+      for (const cmd of ['summarize', 'secrets']) {
+        const { out, status } = runCli([cmd, dir]);
+        expect(out).not.toContain(CANARY);
+        expect(out).toContain('gitleaks-bad.json');
+        expect(out).toContain('INVALID_JSON');
+        expect(status).toBe(2);
+      }
     });
 
-    it('also holds for corrupt osv input', () => {
+    it('wrong-shaped input with canary values and keys fails with schema paths only', () => {
+      writeFileSync(
+        join(dir, 'gitleaks-bad.json'),
+        JSON.stringify([{ CANARY_KEY: 'CANARY_VAL', RuleID: { v: 'CANARY_RULE' }, File: 'CANARY_FILE', StartLine: 'CANARY_LINE' }]),
+      );
+      for (const cmd of ['summarize', 'secrets']) {
+        const { out, status } = runCli([cmd, dir]);
+        expect(out).not.toContain(CANARY);
+        expect(out).toContain('INVALID_SHAPE');
+        expect(status).toBe(2);
+      }
+    });
+
+    it('unreadable input (a directory in its place) fails without leaking', () => {
       rmSync(join(dir, 'gitleaks-bad.json'), { force: true });
+      mkdirSync(join(dir, 'gitleaks-bad.json'));
+      const { out, status } = runCli(['secrets', dir]);
+      expect(out).toContain('UNREADABLE');
+      expect(out).toContain('EISDIR');
+      expect(out).not.toContain(CANARY);
+      expect(status).toBe(2);
+      rmSync(join(dir, 'gitleaks-bad.json'), { recursive: true, force: true });
+    });
+
+    it('corrupt osv input is reported by summarize without leaking', () => {
       writeFileSync(join(dir, 'osv-bad.json'), 'CANARY_OSV_raw {');
-      const { out } = runCli(dir, 'summarize');
+      const { out, status } = runCli(['summarize', dir]);
       expect(out).not.toContain(CANARY);
       expect(out).toContain('osv-bad.json');
+      expect(status).toBe(2);
+    });
+
+    it('secrets never reads or mentions osv input', () => {
+      const { out } = runCli(['secrets', dir]);
+      expect(out).not.toContain('osv-bad.json');
+      expect(out).not.toContain(CANARY);
     });
   });
 

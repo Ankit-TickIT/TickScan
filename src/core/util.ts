@@ -54,12 +54,3 @@ export const sanitize = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\
 export function jsonErrorPosition(e: unknown): string | undefined {
   return /position (\d+)/.exec((e as Error).message)?.[1];
 }
-
-export function parseJsonSafe(text: string, label: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch (e) {
-    const pos = jsonErrorPosition(e);
-    throw new Error(`Cannot parse ${sanitize(label)}: invalid JSON${pos ? ` at position ${pos}` : ''}`);
-  }
-}

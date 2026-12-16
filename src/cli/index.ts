@@ -1,41 +1,81 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { osvToFindings } from '../adapters/osv.js';
-import { gitleaksToFindings } from '../adapters/gitleaks.js';
 import { groupByKey, mergeFindings } from '../core/dedup.js';
-import type { Finding } from '../core/schema.js';
-import { SEVERITY_RANK, parseJsonSafe, sanitize, uniq } from '../core/util.js';
+import {
+  describeIngest,
+  diagnosticLine,
+  ingestExitCode,
+  notIngestedLabel,
+  problemMessage,
+  safeText,
+  summarizeIngestion,
+  type IngestReport,
+  type IngestSummary,
+  type ToolId,
+} from '../core/ingest.js';
+import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
+import { loadScans } from './load.js';
 
-function readJson(path: string): unknown {
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (e) {
-    throw new Error(`Cannot read ${sanitize(path)}: ${(e as NodeJS.ErrnoException).code ?? 'read error'}`);
+const USAGE = 'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]';
+const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks'];
+const SECRETS_TOOLS: readonly ToolId[] = ['gitleaks'];
+
+const result = (report: IngestReport, tool: ToolId, repo: string) =>
+  report.results.find((r) => r.tool === tool && r.repo === repo);
+const inputsOf = (report: IngestReport, tool: ToolId) => report.results.filter((r) => r.tool === tool);
+const okOf = (report: IngestReport, tool: ToolId) => inputsOf(report, tool).filter((r) => r.status === 'success');
+
+// The status block always comes first so that a gap is never mistaken for a clean result.
+function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPartial: boolean): IngestSummary {
+  const s = summarizeIngestion(report);
+  const label = s.complete ? 'COMPLETE' : s.usable ? 'INCOMPLETE' : 'NO RESULTS';
+  console.log(`\nIngestion status: ${label}`);
+
+  const problem = problemMessage(report);
+  if (problem) console.log(problem);
+  else {
+    console.table(
+      report.repos.map((repo) => {
+        const row: Record<string, string> = { repo: safeText(repo) };
+        for (const tool of tools) {
+          const r = result(report, tool, repo);
+          row[tool] = r ? describeIngest(r) : 'n/a';
+        }
+        return row;
+      }),
+    );
   }
-  return parseJsonSafe(text, path);
+
+  const gaps = report.results.filter((r) => r.status !== 'success');
+  if (gaps.length > 0) {
+    console.log('Ingestion problems:');
+    for (const r of gaps) console.log(`  - ${diagnosticLine(r)}`);
+  }
+  if (!s.usable) console.log('No scanner results were ingested. This is not a clean scan.');
+  else if (!s.complete) {
+    console.log('Results below cover only the inputs that were ingested. This is not a complete scan.');
+    if (allowPartial) console.log('--allow-partial is set: the exit code is 0 although ingestion is incomplete.');
+  }
+  return s;
 }
 
-// Expects scans/osv-<repo>.json and scans/gitleaks-<repo>.json
-function load(dir: string) {
-  const raw: Finding[] = [];
-  const repos = new Set<string>();
-  for (const file of readdirSync(dir).sort()) {
-    const osv = /^osv-(.+)\.json$/.exec(file);
-    const gl = /^gitleaks-(.+)\.json$/.exec(file);
-    if (osv?.[1]) {
-      repos.add(osv[1]);
-      raw.push(...osvToFindings(readJson(join(dir, file)), osv[1]));
-    } else if (gl?.[1]) {
-      repos.add(gl[1]);
-      raw.push(...gitleaksToFindings(readJson(join(dir, file)), gl[1]));
-    }
-  }
-  return { raw, repos: [...repos].sort() };
+function stderrSummary(s: IngestSummary, report: IngestReport, code: number): void {
+  if (s.complete) return;
+  const parts = [
+    s.missing && `${s.missing} missing`,
+    s.failed && `${s.failed} failed`,
+    s.not_run && `${s.not_run} not run`,
+  ].filter(Boolean);
+  const detail = problemMessage(report) ?? parts.join(', ');
+  const head = s.usable ? 'incomplete ingestion' : 'no scanner results ingested';
+  console.error(`tickscan: ${head}: ${detail} (exit ${code})`);
 }
 
-function summarize(dir: string) {
-  const { raw, repos } = load(dir);
+function summarize(report: IngestReport) {
+  const raw = report.results.flatMap((r) => r.findings);
+  const repos = report.repos;
+  const rowFor = (repo: string, tool: ToolId, count: () => number) => {
+    const r = result(report, tool, repo);
+    return !r ? 'n/a' : r.status === 'success' ? count() : notIngestedLabel(r);
+  };
   const merged = mergeFindings(raw);
   const sca = merged.filter((f) => f.category === 'sca');
   const rawSca = raw.filter((f) => f.category === 'sca');
@@ -46,22 +86,28 @@ function summarize(dir: string) {
       const mine = sca.filter((f) => f.repo === r);
       const count = (s: string) => mine.filter((f) => f.severity === s).length;
       return {
-        repo: r,
-        raw: rawSca.filter((f) => f.repo === r).length,
-        unique: mine.length,
-        critical: count('critical'),
-        high: count('high'),
-        prodOnly: mine.filter((f) => f.pkg?.scope === 'prod').length,
-        secrets: merged.filter((f) => f.repo === r && f.category === 'secret').length,
+        repo: safeText(r),
+        raw: rowFor(r, 'osv-scanner', () => rawSca.filter((f) => f.repo === r).length),
+        unique: rowFor(r, 'osv-scanner', () => mine.length),
+        critical: rowFor(r, 'osv-scanner', () => count('critical')),
+        high: rowFor(r, 'osv-scanner', () => count('high')),
+        prodOnly: rowFor(r, 'osv-scanner', () => mine.filter((f) => f.pkg?.scope === 'prod').length),
+        secrets: rowFor(r, 'gitleaks', () => merged.filter((f) => f.repo === r && f.category === 'secret').length),
       };
     }),
   );
 
-  const byKey = groupByKey(sca);
-  console.log(
-    `Across repos: ${sca.length} findings -> ${byKey.size} unique issues ` +
-      `(${sca.length - byKey.size} duplicates, ${Math.round(((sca.length - byKey.size) / Math.max(sca.length, 1)) * 100)}%)`,
-  );
+  const depInputs = inputsOf(report, 'osv-scanner').length;
+  const depOk = okOf(report, 'osv-scanner').length;
+  if (depOk === 0) {
+    console.log('Dependencies: no OSV results were ingested. This is not a clean result.');
+  } else {
+    const byKey = groupByKey(sca);
+    console.log(
+      `Across repos (${depOk} of ${depInputs} dependency inputs ingested): ${sca.length} findings -> ${byKey.size} unique issues ` +
+        `(${sca.length - byKey.size} duplicates, ${Math.round(((sca.length - byKey.size) / Math.max(sca.length, 1)) * 100)}%)`,
+    );
+  }
 
   // Fix-first: critical issues grouped by package, so one upgrade closes many rows.
   const crit = new Map<string, { versions: string[]; advisories: string[]; repos: string[]; fixed: string[]; scopes: string[] }>();
@@ -75,43 +121,76 @@ function summarize(dir: string) {
     cur.scopes.push(f.pkg?.scope ?? '?');
     crit.set(name, cur);
   }
-  console.log('\nFix-first: critical issues grouped by package');
-  console.table(
-    [...crit.entries()]
-      .map(([name, c]) => ({
-        package: sanitize(name),
-        versions: uniq(c.versions).join(', '),
-        advisories: uniq(c.advisories).length,
-        repos: uniq(c.repos).join(', '),
-        scope: uniq(c.scopes).join(', '),
-        fixedIn: uniq(c.fixed).slice(0, 4).join(', '),
-      }))
-      .sort((a, b) => b.advisories - a.advisories),
-  );
+  if (depOk > 0) {
+    console.log(`\nFix-first: critical issues grouped by package (${depOk} of ${depInputs} dependency inputs)`);
+    console.table(
+      [...crit.entries()]
+        .map(([name, c]) => ({
+          package: sanitize(name),
+          versions: uniq(c.versions).join(', '),
+          advisories: uniq(c.advisories).length,
+          repos: uniq(c.repos).map((x) => safeText(x)).join(', '),
+          scope: uniq(c.scopes).join(', '),
+          fixedIn: uniq(c.fixed).slice(0, 4).join(', '),
+        }))
+        .sort((a, b) => b.advisories - a.advisories),
+    );
+  }
 
-  const secrets = merged.filter((f) => f.category === 'secret');
-  const rules = new Map<string, number>();
-  for (const s of secrets) rules.set(s.ruleId ?? '?', (rules.get(s.ruleId ?? '?') ?? 0) + 1);
-  console.log(`\nSecrets: ${secrets.length} findings`, Object.fromEntries(rules));
-  console.log('Run "secrets" to list rule, file and line (no secret values).\n');
+  const glInputs = inputsOf(report, 'gitleaks').length;
+  const glOk = okOf(report, 'gitleaks').length;
+  if (glOk === 0) {
+    console.log('\nSecrets: no gitleaks results were ingested. This is not a clean result.\n');
+  } else {
+    const secrets = merged.filter((f) => f.category === 'secret');
+    const rules = new Map<string, number>();
+    for (const s of secrets) rules.set(s.ruleId ?? '?', (rules.get(s.ruleId ?? '?') ?? 0) + 1);
+    console.log(`\nSecrets (${glOk} of ${glInputs} gitleaks inputs ingested): ${secrets.length} findings`, Object.fromEntries(rules));
+    console.log('Run "secrets" to list rule, file and line (no secret values).\n');
+  }
 }
 
-function secrets(dir: string) {
-  const { raw } = load(dir);
-  const rows = mergeFindings(raw)
+function secrets(report: IngestReport) {
+  const ok = okOf(report, 'gitleaks').length;
+  if (ok === 0) return;
+  const rows = mergeFindings(report.results.flatMap((r) => r.findings))
     .filter((f) => f.category === 'secret')
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
     .map((f) => ({
-      repo: f.repo,
+      repo: safeText(f.repo),
       severity: f.severity,
-      rule: f.ruleId,
+      rule: f.ruleId === undefined ? undefined : safeText(f.ruleId),
       file: sanitize(f.locations[0]?.path ?? ''),
       line: f.locations[0]?.startLine,
     }));
-  console.table(rows);
+  if (rows.length === 0) console.log(`\nNo secrets found in the ${ok} ingested gitleaks input(s).\n`);
+  else console.table(rows);
 }
 
-const [cmd, dir = 'scans'] = process.argv.slice(2);
-if (cmd === 'summarize') summarize(dir);
-else if (cmd === 'secrets') secrets(dir);
-else console.log('Usage: npm run dev -- <summarize|secrets> [scansDir]');
+function main(argv: string[]): number {
+  const flags = argv.filter((a) => a.startsWith('--'));
+  const [cmd, dir = 'scans', ...extra] = argv.filter((a) => !a.startsWith('--'));
+  if ((cmd !== 'summarize' && cmd !== 'secrets') || extra.length > 0 || flags.some((f) => f !== '--allow-partial')) {
+    console.error(USAGE);
+    return 2;
+  }
+  const allowPartial = flags.includes('--allow-partial');
+  const tools = cmd === 'summarize' ? SUMMARIZE_TOOLS : SECRETS_TOOLS;
+
+  const report = loadScans(dir, tools);
+  const s = printIngestion(report, tools, allowPartial);
+  if (cmd === 'summarize') summarize(report);
+  else secrets(report);
+
+  const code = ingestExitCode(report, { allowPartial });
+  stderrSummary(s, report, code);
+  return code;
+}
+
+// Exit 2 for operational errors. The error text is not printed because it may quote scanner input.
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (e) {
+  console.error(`tickscan: unexpected error (${e instanceof Error ? e.name : 'unknown'})`);
+  process.exitCode = 2;
+}
