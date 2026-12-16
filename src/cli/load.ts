@@ -1,0 +1,91 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ZodError } from 'zod';
+import { SCANNERS, type ScannerSource } from '../adapters/registry.js';
+import {
+  safeText,
+  type IngestReport,
+  type IngestResult,
+  type ToolId,
+} from '../core/ingest.js';
+import { jsonErrorPosition } from '../core/util.js';
+
+const MAX_ISSUES = 5;
+
+// Repos are inferred from the scanner files that exist (<prefix>-<repo>.json), so a repo
+// with no files at all cannot be discovered until configuration lists the targets.
+const INPUT_FILE = new RegExp(
+  `^(?:${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.+)\\.json$`,
+);
+
+function errnoName(e: unknown): string {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,20}$/.test(code) ? code : 'READ_ERROR';
+}
+
+// Schema paths and issue codes only. Zod messages and input values are never used.
+function shapeDetail(e: ZodError): string {
+  const shown = e.issues.slice(0, MAX_ISSUES).map((i) => {
+    const path = i.path.map((p) => safeText(String(p), 40)).join('.') || '(root)';
+    return `${path}: ${safeText(i.code, 40)}`;
+  });
+  const more = e.issues.length - shown.length;
+  return shown.join('; ') + (more > 0 ? `; +${more} more` : '');
+}
+
+function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestResult {
+  const inputPath = join(dir, `${scanner.filePrefix}-${repo}.json`);
+  const base = { tool: scanner.tool, repo, inputPath, findings: [] };
+
+  let text: string;
+  try {
+    text = readFileSync(inputPath, 'utf8');
+  } catch (e) {
+    const code = errnoName(e);
+    if (code === 'ENOENT') return { ...base, status: 'missing', error: { code: 'NOT_FOUND' } };
+    return { ...base, status: 'failed', error: { code: 'UNREADABLE', detail: code } };
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    const pos = jsonErrorPosition(e);
+    return {
+      ...base,
+      status: 'failed',
+      error: { code: 'INVALID_JSON', detail: pos ? `position ${pos}` : undefined },
+    };
+  }
+
+  try {
+    const findings = scanner.parse(raw, repo);
+    return { ...base, status: 'success', findingCount: findings.length, findings };
+  } catch (e) {
+    if (e instanceof ZodError) {
+      return { ...base, status: 'failed', error: { code: 'INVALID_SHAPE', detail: shapeDetail(e) } };
+    }
+    return { ...base, status: 'failed', error: { code: 'ADAPTER_ERROR' } };
+  }
+}
+
+// `tools` is the set of scanners the calling command expects. Only those inputs are read,
+// so a command never reports (or fails on) scanners it does not need.
+export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
+  let names: string[];
+  try {
+    names = readdirSync(dir).sort();
+  } catch (e) {
+    const missing = errnoName(e) === 'ENOENT';
+    return { dir, repos: [], results: [], problem: missing ? 'DIR_NOT_FOUND' : 'DIR_UNREADABLE' };
+  }
+
+  const repos = [...new Set(names.map((n) => INPUT_FILE.exec(n)?.[1]).filter((r): r is string => !!r))].sort();
+  if (repos.length === 0) return { dir, repos, results: [], problem: 'NO_INPUTS' };
+
+  const results: IngestResult[] = [];
+  for (const repo of repos) {
+    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo));
+  }
+  return { dir, repos, results };
+}

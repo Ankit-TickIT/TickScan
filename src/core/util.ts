@@ -50,12 +50,16 @@ export const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
 export const sanitize = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
 
 // JSON.parse error messages quote the start of the input, and scanner files such as
-// Gitleaks output carry raw secrets. Report only the file label and the error position.
+// Gitleaks output carry raw secrets. Only the numeric error position is safe to report.
+export function jsonErrorPosition(e: unknown): string | undefined {
+  return /position (\d+)/.exec((e as Error).message)?.[1];
+}
+
 export function parseJsonSafe(text: string, label: string): unknown {
   try {
     return JSON.parse(text);
   } catch (e) {
-    const pos = /position (\d+)/.exec((e as Error).message)?.[1];
+    const pos = jsonErrorPosition(e);
     throw new Error(`Cannot parse ${sanitize(label)}: invalid JSON${pos ? ` at position ${pos}` : ''}`);
   }
 }
