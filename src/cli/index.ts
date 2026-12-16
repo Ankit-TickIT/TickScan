@@ -15,6 +15,7 @@ import {
 import { SCANNERS } from '../adapters/registry.js';
 import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
 import { loadScans } from './load.js';
+import { guardStdioErrors } from './stdio.js';
 
 const USAGE = 'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]';
 const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks'];
@@ -197,8 +198,18 @@ function main(argv: string[]): number {
 }
 
 // Exit 2 for operational errors. The error text is not printed because it may quote scanner input.
+// Output stream errors are handled here too: EPIPE (closed pipe) is ignored, other codes exit 2.
+let outputFailed = false;
+guardStdioErrors([process.stdout, process.stderr], (code) => {
+  const first = !outputFailed;
+  outputFailed = true;
+  process.exitCode = 2;
+  if (first) process.stderr.write(`tickscan: output error (${code})\n`); // once, so a broken stderr cannot loop
+});
+
 try {
-  process.exitCode = main(process.argv.slice(2));
+  const code = main(process.argv.slice(2));
+  if (!outputFailed) process.exitCode = code;
 } catch (e) {
   console.error(`tickscan: unexpected error (${e instanceof Error ? e.name : 'unknown'})`);
   process.exitCode = 2;

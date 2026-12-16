@@ -1,10 +1,12 @@
+import { EventEmitter } from 'node:events';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadScans } from '../src/cli/load.js';
-import { runCli } from './helpers/run-cli.js';
+import { guardStdioErrors } from '../src/cli/stdio.js';
+import { runCli, runCliClosedStdout } from './helpers/run-cli.js';
 import {
   describeIngest,
   diagnosticLine,
@@ -458,5 +460,40 @@ describe('input hygiene: repo id validation', () => {
     expect(p.stdout).toContain('INVALID_REPO_ID');
     expect(p.stdout).toContain('--allow-partial is set');
     expect(p.stderr).toContain('2 failed (exit 0)');
+  });
+});
+
+describe('closed stdout (EPIPE)', () => {
+  const noCrash = (stderr: string) => {
+    expect(stderr).not.toContain('Unhandled');
+    expect(stderr).not.toContain('EPIPE');
+    expect(stderr).not.toMatch(/\bat .*\(.*:\d+:\d+\)/);
+  };
+
+  it('a complete run exits 0 without a stack trace', async () => {
+    const dir = makeDir({ 'osv-a.json': { fixture: 'osv-sample.json' }, 'gitleaks-a.json': { fixture: 'gitleaks-sample.json' } });
+    const r = await runCliClosedStdout(['summarize', dir]);
+    noCrash(r.stderr);
+    expect(r.status).toBe(0);
+  });
+
+  it('keeps the policy exit code: a partial run still exits 2, never 1', async () => {
+    const dir = makeDir({ 'osv-a.json': '{}' });
+    const r = await runCliClosedStdout(['summarize', dir]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('incomplete ingestion');
+    noCrash(r.stderr);
+  });
+
+  it('guardStdioErrors ignores EPIPE and reports other stream errors by code only', () => {
+    const stream = new EventEmitter();
+    const failures: string[] = [];
+    guardStdioErrors([stream], (code) => failures.push(code));
+    stream.emit('error', Object.assign(new Error('CANARY_write EPIPE'), { code: 'EPIPE' }));
+    expect(failures).toEqual([]);
+    stream.emit('error', Object.assign(new Error('CANARY_disk'), { code: 'EIO' }));
+    stream.emit('error', Object.assign(new Error('CANARY_odd'), { code: 'not a code!' }));
+    stream.emit('error', new Error('CANARY_plain'));
+    expect(failures).toEqual(['EIO', 'STREAM_ERROR', 'STREAM_ERROR']);
   });
 });
