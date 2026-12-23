@@ -1,4 +1,5 @@
 import { groupByKey, mergeFindings } from '../core/dedup.js';
+import { buildFixFirst, type FixFirstItem, type FixFirstReport } from '../core/fixfirst.js';
 import {
   describeIngest,
   diagnosticLine,
@@ -13,17 +14,18 @@ import {
   type ToolId,
 } from '../core/ingest.js';
 import { SCANNERS } from '../adapters/registry.js';
-import type { Finding } from '../core/schema.js';
-import { sanitize, uniq } from '../core/util.js';
-import { formatScopeAttribution, secretRows } from './format.js';
+import { fixFirstRows, secretRows } from './format.js';
 import { loadScans } from './load.js';
 import { guardStdioErrors } from './stdio.js';
 import { generateKeyFile, keygenReport, parseKeygenArgs } from './keygen.js';
 
 const USAGE =
-  'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]\n       tickscan keygen [--out <file>]';
+  'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]\n' +
+  '       tickscan report --fix-first [scansDir] [--allow-partial]\n' +
+  '       tickscan keygen [--out <file>]';
 const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks'];
 const SECRETS_TOOLS: readonly ToolId[] = ['gitleaks'];
+const REPORT_TOOLS: readonly ToolId[] = ['osv-scanner'];
 
 const result = (report: IngestReport, tool: ToolId, repo: string) =>
   report.results.find((r) => r.tool === tool && r.repo === repo);
@@ -83,6 +85,43 @@ function stderrSummary(s: IngestSummary, report: IngestReport, code: number): vo
   console.error(`tickscan: ${head}: ${detail} (exit ${code})`);
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+// Prints the ranked remediation list. Limits shorten the lists for summarize; the full report has none.
+function printFixFirst(
+  report: FixFirstReport,
+  opts: { depOk: number; depInputs: number; upgradeLimit?: number; unresolvedLimit?: number },
+): void {
+  const { totals, upgrades, unresolved } = report;
+  const coverage = `${opts.depOk} of ${opts.depInputs} dependency inputs ingested`;
+  if (totals.findings === 0) {
+    console.log(`\nFix-first (${coverage}): no dependency findings.`);
+    return;
+  }
+  console.log(
+    `\nFix-first (${coverage}): ${plural(upgrades.length, 'upgrade', 'upgrades')} resolve ${totals.upgradeFindings} of ` +
+      `${totals.findings} dependency findings in ${plural(totals.repos, 'repository', 'repositories')}; ` +
+      `${totals.unresolvedFindings} have no compatible fix identified.`,
+  );
+  const show = (items: FixFirstItem[], limit: number | undefined) => {
+    const shown = limit === undefined ? items : items.slice(0, limit);
+    console.table(fixFirstRows(shown));
+    if (shown.length < items.length) console.log(`  +${items.length - shown.length} more (run "tickscan report --fix-first" for the full list)`);
+  };
+  if (upgrades.length > 0) {
+    console.log('Recommended upgrades, most urgent first:');
+    show(upgrades, opts.upgradeLimit);
+  }
+  if (unresolved.length > 0) {
+    console.log('No compatible fix identified (nothing is recommended for these):');
+    show(unresolved, opts.unresolvedLimit);
+  }
+  console.log(
+    'Targets are fixed versions from scanner advisory data, in the same release line as the installed version. ' +
+      'A package can appear in both lists when only some of its findings have a compatible fix.',
+  );
+}
+
 function summarize(report: IngestReport) {
   const raw = report.results.flatMap((r) => r.findings);
   const repos = tableRepos(report);
@@ -123,33 +162,8 @@ function summarize(report: IngestReport) {
     );
   }
 
-  // Fix-first: critical issues grouped by package, so one upgrade closes many rows.
-  const crit = new Map<string, { versions: string[]; advisories: string[]; repos: string[]; fixed: string[]; findings: Finding[] }>();
-  for (const f of sca.filter((x) => x.severity === 'critical')) {
-    const name = f.pkg?.name ?? '?';
-    const cur = crit.get(name) ?? { versions: [], advisories: [], repos: [], fixed: [], findings: [] };
-    cur.versions.push(f.pkg?.version ?? '?');
-    cur.advisories.push(...f.advisoryIds.filter((i) => i.startsWith('GHSA-')));
-    cur.repos.push(f.repo);
-    cur.fixed.push(...f.fixedIn);
-    cur.findings.push(f);
-    crit.set(name, cur);
-  }
-  if (depOk > 0) {
-    console.log(`\nFix-first: critical issues grouped by package (${depOk} of ${depInputs} dependency inputs)`);
-    console.table(
-      [...crit.entries()]
-        .map(([name, c]) => ({
-          package: sanitize(name),
-          versions: uniq(c.versions).join(', '),
-          advisories: uniq(c.advisories).length,
-          repos: uniq(c.repos).map((x) => safeText(x)).join(', '),
-          scope: formatScopeAttribution(c.findings),
-          fixedIn: uniq(c.fixed).slice(0, 4).join(', '),
-        }))
-        .sort((a, b) => b.advisories - a.advisories),
-    );
-  }
+  // Fix-first: the top remediation actions. The full list is `tickscan report --fix-first`.
+  if (depOk > 0) printFixFirst(buildFixFirst(sca), { depOk, depInputs, upgradeLimit: 10, unresolvedLimit: 5 });
 
   const glInputs = inputsOf(report, 'gitleaks').length;
   const glOk = okOf(report, 'gitleaks').length;
@@ -188,21 +202,43 @@ function runKeygen(args: string[]): number {
   return report.exitCode;
 }
 
+// The full ranked remediation report for dependency findings.
+function fixFirstReport(report: IngestReport) {
+  const depInputs = inputsOf(report, 'osv-scanner').length;
+  const depOk = okOf(report, 'osv-scanner').length;
+  if (depOk === 0) {
+    console.log('\nFix-first: no OSV results were ingested. This is not a clean result.\n');
+    return;
+  }
+  const sca = report.results.flatMap((r) => r.findings);
+  printFixFirst(buildFixFirst(sca), { depOk, depInputs });
+}
+
+const ALLOWED_FLAGS: Record<string, readonly string[]> = {
+  summarize: ['--allow-partial'],
+  secrets: ['--allow-partial'],
+  report: ['--allow-partial', '--fix-first'],
+};
+
 function main(argv: string[]): number {
   if (argv[0] === 'keygen') return runKeygen(argv.slice(1));
   const flags = argv.filter((a) => a.startsWith('--'));
   const [cmd, dir = 'scans', ...extra] = argv.filter((a) => !a.startsWith('--'));
-  if ((cmd !== 'summarize' && cmd !== 'secrets') || extra.length > 0 || flags.some((f) => f !== '--allow-partial')) {
+  // Own properties only: a command named "constructor" or "toString" must not resolve to an inherited member.
+  const allowed = cmd !== undefined && Object.hasOwn(ALLOWED_FLAGS, cmd) ? ALLOWED_FLAGS[cmd] : undefined;
+  // `report` needs a report kind; --fix-first is the only one so far.
+  if (!allowed || extra.length > 0 || flags.some((f) => !allowed.includes(f)) || (cmd === 'report' && !flags.includes('--fix-first'))) {
     console.error(USAGE);
     return 2;
   }
   const allowPartial = flags.includes('--allow-partial');
-  const tools = cmd === 'summarize' ? SUMMARIZE_TOOLS : SECRETS_TOOLS;
+  const tools = cmd === 'summarize' ? SUMMARIZE_TOOLS : cmd === 'secrets' ? SECRETS_TOOLS : REPORT_TOOLS;
 
   const report = loadScans(dir, tools);
   const s = printIngestion(report, tools, allowPartial);
   if (cmd === 'summarize') summarize(report);
-  else secrets(report);
+  else if (cmd === 'secrets') secrets(report);
+  else fixFirstReport(report);
 
   const code = ingestExitCode(report, { allowPartial });
   stderrSummary(s, report, code);
