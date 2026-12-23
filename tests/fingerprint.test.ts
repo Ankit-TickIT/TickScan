@@ -240,7 +240,7 @@ describe('resolveKey: sources, precedence and failure', () => {
     expect(e.message).toContain(KEY_ENV);
     expect(e.message).toContain(KEY_FILE_ENV);
     expect(e.message).toContain('base64url');
-    expect(e.message).not.toContain('keygen'); // that command does not exist yet
+    expect(e.message).toContain('tickscan keygen'); // the command exists now
     const h = tmp();
     expect(() => resolveKey({ env: {}, homeDir: h })).toThrow();
     expect(() => readFileSync(defaultKeyFile(h))).toThrow(); // resolving did not create a file

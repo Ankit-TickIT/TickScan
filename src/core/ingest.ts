@@ -21,11 +21,12 @@ export type IngestErrorCode =
 // Problems with the input directory itself, before any scanner file is considered.
 export type IngestProblem = 'DIR_NOT_FOUND' | 'DIR_UNREADABLE' | 'NO_INPUTS';
 
-// Warnings never affect the exit code. They only name files; file contents are never read.
-export interface IngestWarning {
-  code: 'UNRECOGNISED_FILE';
-  file: string;
-}
+// Warnings never affect the exit code. UNRECOGNISED_FILE only names a file (it is never opened).
+// LOCATION_IDENTITY carries counts only: how many secret findings of one input could not get a
+// content identity, split by reason. It never carries a value, a key or a fingerprint.
+export type IngestWarning =
+  | { code: 'UNRECOGNISED_FILE'; file: string }
+  | { code: 'LOCATION_IDENTITY'; tool: ToolId; repo: string; redacted: number; noSecret: number };
 
 export interface IngestResult {
   tool: ToolId;
@@ -70,16 +71,44 @@ export const isValidRepoId = (id: string): boolean => REPO_ID.test(id);
 export const displayInvalidRepoId = (raw: string): string => (raw === '' ? '(empty)' : safeText(raw, 40));
 
 export const MAX_WARNING_FILES = 10;
+export const MAX_WARNING_REPOS = 10;
+
+const countText = (redacted: number, noSecret: number): string =>
+  [redacted > 0 && `${redacted} redacted`, noSecret > 0 && `${noSecret} no-secret`].filter(Boolean).join(', ');
+
+// One aggregated block for every input that used location-based identity, however many inputs
+// and findings there are. Counts only; reasons are explained once.
+function locationIdentityLines(warnings: readonly Extract<IngestWarning, { code: 'LOCATION_IDENTITY' }>[]): string[] {
+  if (warnings.length === 0) return [];
+  const redacted = warnings.reduce((n, w) => n + w.redacted, 0);
+  const noSecret = warnings.reduce((n, w) => n + w.noSecret, 0);
+  const total = redacted + noSecret;
+  const lines = [`  - ${total} secret finding(s) use location-based identity (${countText(redacted, noSecret)}):`];
+  if (redacted > 0) lines.push('      redacted: the scanner replaced the secret value (for example gitleaks --redact).');
+  if (noSecret > 0) lines.push('      no-secret: the scanner output has no secret value (older format or empty).');
+  lines.push('      Location-based identity cannot reliably correlate the same secret across different locations,');
+  lines.push('      and it changes when the code moves. Content identity needs the unredacted value and a');
+  lines.push('      fingerprint key (see docs/secret-identity.md).');
+  for (const w of warnings.slice(0, MAX_WARNING_REPOS)) {
+    lines.push(`      ${w.tool} ${safeText(w.repo, 60)}: ${countText(w.redacted, w.noSecret)}`);
+  }
+  const more = warnings.length - MAX_WARNING_REPOS;
+  if (more > 0) lines.push(`      +${more} more input(s)`);
+  return lines;
+}
 
 export function warningLines(warnings: readonly IngestWarning[], expectedPatterns: readonly string[]): string[] {
   if (warnings.length === 0) return [];
+  const files = warnings.filter((w): w is Extract<IngestWarning, { code: 'UNRECOGNISED_FILE' }> => w.code === 'UNRECOGNISED_FILE');
+  const identities = warnings.filter((w): w is Extract<IngestWarning, { code: 'LOCATION_IDENTITY' }> => w.code === 'LOCATION_IDENTITY');
   const lines = ['Warnings (these do not affect the exit code):'];
-  for (const w of warnings.slice(0, MAX_WARNING_FILES)) {
+  for (const w of files.slice(0, MAX_WARNING_FILES)) {
     lines.push(`  - unrecognised input file ignored: ${safeText(w.file, 120)}`);
   }
-  const more = warnings.length - MAX_WARNING_FILES;
+  const more = files.length - MAX_WARNING_FILES;
   if (more > 0) lines.push(`  - +${more} more`);
-  lines.push(`  Expected file names: ${expectedPatterns.join(', ')}`);
+  if (files.length > 0) lines.push(`  Expected file names: ${expectedPatterns.join(', ')}`);
+  lines.push(...locationIdentityLines(identities));
   return lines;
 }
 

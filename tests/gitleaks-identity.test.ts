@@ -13,7 +13,7 @@ import { mergeFindings } from '../src/core/dedup.js';
 import { FingerprintError, KEY_ENV, createKeyProvider, type KeyProvider } from '../src/core/fingerprint.js';
 import { describeIngest, ingestExitCode, summarizeIngestion } from '../src/core/ingest.js';
 import { escapeKeyPart } from '../src/core/util.js';
-import { OTHER_TEST_KEY, TEST_KEY, noKeyProvider, testKeyProvider } from './helpers/keys.js';
+import { INVALID_CANARY_KEY, OTHER_TEST_KEY, TEST_KEY, noKeyProvider, testKeyProvider } from './helpers/keys.js';
 import { runCli } from './helpers/run-cli.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')) as unknown[];
@@ -214,7 +214,7 @@ describe('fail closed on keys', () => {
     }
     expect(error).toBeInstanceOf(FingerprintError);
     expect((error as FingerprintError).code).toBe('FINGERPRINT_KEY_MISSING');
-    expect((error as FingerprintError).message).not.toContain('keygen');
+    expect((error as FingerprintError).message).toContain('tickscan keygen');
   });
 
   it('10. an invalid configured key throws the invalid-key error and never falls back', () => {
@@ -264,7 +264,7 @@ describe('loader and registry plumbing', () => {
     const res = r.results[0]!;
     expect(res).toMatchObject({ status: 'failed', findings: [], error: { code: 'FINGERPRINT_KEY_MISSING' } });
     expect(res.findingCount).toBeUndefined();
-    expect(describeIngest(res)).toBe(`failed: FINGERPRINT_KEY_MISSING (set ${KEY_ENV} or TICKSCAN_FINGERPRINT_KEY_FILE)`);
+    expect(describeIngest(res)).toBe(`failed: FINGERPRINT_KEY_MISSING (set ${KEY_ENV} or TICKSCAN_FINGERPRINT_KEY_FILE, or run tickscan keygen)`);
     expect(summarizeIngestion(r)).toMatchObject({ usable: false, failed: 1 });
     expect(ingestExitCode(r, { allowPartial: true })).toBe(2);
   });
@@ -340,13 +340,13 @@ describe('loader and registry plumbing', () => {
 describe('CLI: key handling', () => {
   const secretsDir = () => makeDir({ 'gitleaks-a.json': [row()], 'osv-a.json': '{}' });
 
-  it('a usable secret with no key: input fails, exit 2, actionable message, no mention of keygen', () => {
+  it('a usable secret with no key: input fails, exit 2, actionable message that names keygen', () => {
     const r = runCli(['secrets', secretsDir()], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain('FINGERPRINT_KEY_MISSING');
     expect(r.stdout).toContain(KEY_ENV);
     expect(r.stdout).toContain('NO RESULTS');
-    expect(r.out).not.toContain('keygen');
+    expect(r.stdout).toContain('tickscan keygen');
     expect(r.stderr).toContain('no scanner results ingested');
   });
 
@@ -415,15 +415,18 @@ describe('11. canary: raw secrets and key material never appear', () => {
 
   it('errors for a missing key, an invalid key and a bad shape', () => {
     const texts: string[] = [];
-    for (const provider of [noKeyProvider(), testKeyProvider('CANARY_KEY_invalid_but_long_0123456789abcdefghij')]) {
+    const codes: string[] = [];
+    for (const provider of [noKeyProvider(), testKeyProvider(INVALID_CANARY_KEY)]) {
       try {
         parse(canaryRows, provider);
       } catch (e) {
-        const err = e as Error;
+        const err = e as FingerprintError;
+        codes.push(err.code);
         texts.push(err.message, err.stack ?? '', inspect(err, { depth: null }), JSON.stringify(err));
       }
     }
-    expect(texts.length).toBeGreaterThan(0);
+    // Both error paths must really fire; otherwise this test would pass without checking anything.
+    expect(codes).toEqual(['FINGERPRINT_KEY_MISSING', 'FINGERPRINT_KEY_INVALID']);
     texts.forEach(clean);
     texts.forEach((t) => expect(t).not.toContain('CANARY_KEY'));
   });
@@ -431,7 +434,9 @@ describe('11. canary: raw secrets and key material never appear', () => {
   it('loader results and diagnostics', () => {
     const dir = makeDir({ 'gitleaks-ok.json': canaryRows, 'gitleaks-nokey.json': canaryRows });
     const ok = loadScans(dir, ['gitleaks'], { keyProvider: testKeyProvider() });
-    const bad = loadScans(dir, ['gitleaks'], { keyProvider: testKeyProvider('CANARY_KEY_invalid_but_long_0123456789abcdefghij') });
+    const bad = loadScans(dir, ['gitleaks'], { keyProvider: testKeyProvider(INVALID_CANARY_KEY) });
+    expect(ok.results.every((r) => r.status === 'success')).toBe(true);
+    expect(bad.results.map((r) => r.error?.code)).toEqual(['FINGERPRINT_KEY_INVALID', 'FINGERPRINT_KEY_INVALID']);
     for (const report of [ok, bad]) {
       clean(JSON.stringify(report));
       clean(inspect(report, { depth: null }));
@@ -445,15 +450,16 @@ describe('11. canary: raw secrets and key material never appear', () => {
       runCli(['secrets', dir]),
       runCli(['summarize', dir]),
       runCli(['secrets', dir], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } }),
-      runCli(['summarize', dir], { env: { TICKSCAN_FINGERPRINT_KEY: 'CANARY_KEY_invalid_but_long_0123456789abcdefghij' } }),
+      runCli(['summarize', dir], { env: { TICKSCAN_FINGERPRINT_KEY: INVALID_CANARY_KEY } }),
     ];
     for (const r of runs) {
       clean(r.out);
       expect(fingerprintsOf(r.out)).toEqual([]);
     }
-    expect(runs[0]!.status).toBe(0);
-    expect(runs[1]!.status).toBe(0);
-    expect(runs[2]!.status).toBe(2);
+    expect(runs.map((r) => r.status)).toEqual([0, 0, 2, 2]);
+    expect(runs[2]!.stdout).toContain('FINGERPRINT_KEY_MISSING');
+    expect(runs[3]!.stdout).toContain('FINGERPRINT_KEY_INVALID');
+    expect(runs[3]!.out).not.toContain('CANARY_KEY');
   });
 
   it('an unusable-secret canary in Secret and Match never surfaces either', () => {

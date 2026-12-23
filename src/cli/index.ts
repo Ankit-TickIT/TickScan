@@ -14,12 +14,14 @@ import {
 } from '../core/ingest.js';
 import { SCANNERS } from '../adapters/registry.js';
 import type { Finding } from '../core/schema.js';
-import { SEVERITY_RANK, sanitize, uniq } from '../core/util.js';
-import { formatScopeAttribution } from './format.js';
+import { sanitize, uniq } from '../core/util.js';
+import { formatScopeAttribution, secretRows } from './format.js';
 import { loadScans } from './load.js';
 import { guardStdioErrors } from './stdio.js';
+import { generateKeyFile, keygenReport, parseKeygenArgs } from './keygen.js';
 
-const USAGE = 'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]';
+const USAGE =
+  'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]\n       tickscan keygen [--out <file>]';
 const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks'];
 const SECRETS_TOOLS: readonly ToolId[] = ['gitleaks'];
 
@@ -155,9 +157,12 @@ function summarize(report: IngestReport) {
     console.log('\nSecrets: no gitleaks results were ingested. This is not a clean result.\n');
   } else {
     const secrets = merged.filter((f) => f.category === 'secret');
+    const locations = secrets.reduce((n, f) => n + f.locations.length, 0);
     const rules = new Map<string, number>();
     for (const s of secrets) rules.set(s.ruleId ?? '?', (rules.get(s.ruleId ?? '?') ?? 0) + 1);
-    console.log(`\nSecrets (${glOk} of ${glInputs} gitleaks inputs ingested): ${secrets.length} findings`, Object.fromEntries(rules));
+    // Several locations can belong to one finding (the same secret in several places); say so.
+    const where = locations === secrets.length ? '' : ` at ${locations} locations`;
+    console.log(`\nSecrets (${glOk} of ${glInputs} gitleaks inputs ingested): ${secrets.length} findings${where}`, Object.fromEntries(rules));
     console.log('Run "secrets" to list rule, file and line (no secret values).\n');
   }
 }
@@ -165,21 +170,26 @@ function summarize(report: IngestReport) {
 function secrets(report: IngestReport) {
   const ok = okOf(report, 'gitleaks').length;
   if (ok === 0) return;
-  const rows = mergeFindings(report.results.flatMap((r) => r.findings))
-    .filter((f) => f.category === 'secret')
-    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
-    .map((f) => ({
-      repo: safeText(f.repo),
-      severity: f.severity,
-      rule: f.ruleId === undefined ? undefined : safeText(f.ruleId),
-      file: sanitize(f.locations[0]?.path ?? ''),
-      line: f.locations[0]?.startLine,
-    }));
+  const rows = secretRows(mergeFindings(report.results.flatMap((r) => r.findings)).filter((f) => f.category === 'secret'));
   if (rows.length === 0) console.log(`\nNo secrets found in the ${ok} ingested gitleaks input(s).\n`);
   else console.table(rows);
 }
 
+// Creates a fingerprint key file. It prints the path and instructions only, never the key.
+function runKeygen(args: string[]): number {
+  const parsed = parseKeygenArgs(args);
+  if (!parsed.ok) {
+    console.error(USAGE);
+    return 2;
+  }
+  const report = keygenReport(generateKeyFile({ out: parsed.out }));
+  for (const line of report.stdout) console.log(line);
+  for (const line of report.stderr) console.error(line);
+  return report.exitCode;
+}
+
 function main(argv: string[]): number {
+  if (argv[0] === 'keygen') return runKeygen(argv.slice(1));
   const flags = argv.filter((a) => a.startsWith('--'));
   const [cmd, dir = 'scans', ...extra] = argv.filter((a) => !a.startsWith('--'));
   if ((cmd !== 'summarize' && cmd !== 'secrets') || extra.length > 0 || flags.some((f) => f !== '--allow-partial')) {

@@ -82,7 +82,8 @@ export class FingerprintError extends Error {
     super(
       code === 'FINGERPRINT_KEY_MISSING'
         ? `${code}: no fingerprint key is configured. Set ${KEY_ENV} or ${KEY_FILE_ENV} to a ` +
-            `base64url key of at least ${MIN_KEY_BYTES} bytes, or place one at ${SOURCE_LABEL['default-file']}.`
+            `base64url key of at least ${MIN_KEY_BYTES} bytes, or run "tickscan keygen" to create ` +
+            `${SOURCE_LABEL['default-file']}.`
         : code === 'UNUSABLE_SECRET'
           ? `${code}: the value cannot be fingerprinted`
           : `${code}: ${source ? SOURCE_LABEL[source] : 'key'} is not usable (${problem ?? 'invalid'})`,
@@ -97,7 +98,7 @@ export class FingerprintError extends Error {
 // Short, fixed-text description for ingestion diagnostics: where the key comes from and why it
 // was rejected, never the key itself.
 export function keyErrorDetail(e: FingerprintError): string {
-  if (e.code === 'FINGERPRINT_KEY_MISSING') return `set ${KEY_ENV} or ${KEY_FILE_ENV}`;
+  if (e.code === 'FINGERPRINT_KEY_MISSING') return `set ${KEY_ENV} or ${KEY_FILE_ENV}, or run tickscan keygen`;
   return `${e.source ? SOURCE_LABEL[e.source] : 'key'}: ${e.problem ?? 'invalid'}`;
 }
 

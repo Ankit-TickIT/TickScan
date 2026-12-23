@@ -40,6 +40,19 @@ function shapeDetail(e: ZodError): string {
   return shown.join('; ') + (more > 0 ? `; +${more} more` : '');
 }
 
+// Counts only: how many findings of this input had to use location-based identity, by reason.
+function locationIdentityWarning(r: IngestResult): IngestWarning | undefined {
+  if (r.status !== 'success') return undefined;
+  let redacted = 0;
+  let noSecret = 0;
+  for (const f of r.findings) {
+    if (f.identity?.kind !== 'location') continue;
+    if (f.identity.reason === 'redacted') redacted++;
+    else noSecret++;
+  }
+  return redacted + noSecret === 0 ? undefined : { code: 'LOCATION_IDENTITY', tool: r.tool, repo: r.repo, redacted, noSecret };
+}
+
 function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
   const inputPath = join(dir, `${scanner.filePrefix}-${repo}.json`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
@@ -148,5 +161,9 @@ export function loadScans(
     for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo, ctx));
   }
   results.push(...rejected);
+  for (const r of results) {
+    const w = locationIdentityWarning(r);
+    if (w) warnings.push(w);
+  }
   return { dir, repos, results, warnings };
 }
