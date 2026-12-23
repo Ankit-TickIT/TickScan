@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { osvToFindings } from '../src/adapters/osv.js';
 import { gitleaksToFindings } from '../src/adapters/gitleaks.js';
+import { testKeyProvider } from './helpers/keys.js';
 import { groupByKey, mergeFindings } from '../src/core/dedup.js';
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8'));
@@ -78,7 +79,7 @@ describe('osv severity parsing', () => {
 
 describe('gitleaks adapter', () => {
   it('never leaks secret values', () => {
-    const f = gitleaksToFindings(load('gitleaks-sample.json'), 'repo-a');
+    const f = gitleaksToFindings(load('gitleaks-sample.json'), 'repo-a', undefined, testKeyProvider());
     const text = JSON.stringify(f);
     expect(text).not.toContain('SHOULD_NEVER_APPEAR');
     expect(text).not.toContain('FAKE_SECRET_2');

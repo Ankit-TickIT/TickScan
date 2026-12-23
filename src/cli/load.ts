@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ZodError } from 'zod';
-import { SCANNERS, type ScannerSource } from '../adapters/registry.js';
+import { SCANNERS, type ParseContext, type ScannerSource } from '../adapters/registry.js';
+import { FingerprintError, createKeyProvider, keyErrorDetail, type KeyProvider } from '../core/fingerprint.js';
 import {
   displayInvalidRepoId,
   isValidRepoId,
@@ -39,7 +40,7 @@ function shapeDetail(e: ZodError): string {
   return shown.join('; ') + (more > 0 ? `; +${more} more` : '');
 }
 
-function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestResult {
+function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
   const inputPath = join(dir, `${scanner.filePrefix}-${repo}.json`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
 
@@ -65,9 +66,17 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestRes
   }
 
   try {
-    const findings = scanner.parse(raw, repo);
+    const findings = scanner.parse(raw, repo, ctx);
     return { ...base, status: 'success', findingCount: findings.length, findings };
   } catch (e) {
+    if (e instanceof FingerprintError) {
+      // A usable secret was found but identity cannot be derived. Fail the whole input rather than
+      // fall back to a weaker identity. Only fixed text, the key source and a reason code are reported.
+      if (e.code === 'FINGERPRINT_KEY_MISSING' || e.code === 'FINGERPRINT_KEY_INVALID') {
+        return { ...base, status: 'failed', error: { code: e.code, detail: keyErrorDetail(e) } };
+      }
+      return { ...base, status: 'failed', error: { code: 'ADAPTER_ERROR' } };
+    }
     if (e instanceof ZodError) {
       return { ...base, status: 'failed', error: { code: 'INVALID_SHAPE', detail: shapeDetail(e) } };
     }
@@ -79,7 +88,14 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestRes
 // so a command never reports (or fails on) scanners it does not need.
 // Directory entries are only ever inspected by name here; unrecognised and invalid-id
 // files are never opened.
-export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
+// `opts.keyProvider` supplies the fingerprint key (lazy, so it is only used when an input holds a
+// usable secret). It defaults to a provider reading the environment, created once per call.
+export function loadScans(
+  dir: string,
+  tools: readonly ToolId[],
+  opts: { keyProvider?: KeyProvider } = {},
+): IngestReport {
+  const ctx: ParseContext = { keyProvider: opts.keyProvider ?? createKeyProvider() };
   let names: string[];
   try {
     names = readdirSync(dir).sort();
@@ -129,7 +145,7 @@ export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
 
   const results: IngestResult[] = [];
   for (const repo of repos) {
-    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo));
+    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo, ctx));
   }
   results.push(...rejected);
   return { dir, repos, results, warnings };

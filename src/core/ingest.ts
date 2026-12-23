@@ -14,7 +14,9 @@ export type IngestErrorCode =
   | 'INVALID_JSON'
   | 'INVALID_SHAPE'
   | 'ADAPTER_ERROR'
-  | 'INVALID_REPO_ID';
+  | 'INVALID_REPO_ID'
+  | 'FINGERPRINT_KEY_MISSING'
+  | 'FINGERPRINT_KEY_INVALID';
 
 // Problems with the input directory itself, before any scanner file is considered.
 export type IngestProblem = 'DIR_NOT_FOUND' | 'DIR_UNREADABLE' | 'NO_INPUTS';

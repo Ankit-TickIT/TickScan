@@ -1,0 +1,9 @@
+[
+  { "RuleID": "generic-api-key", "Description": "Generic API Key", "StartLine": 1, "EndLine": 1, "Match": "KEY=REDACTED", "Secret": "REDACTED", "File": "/repo/.env", "Entropy": 4.1, "Fingerprint": "/repo/.env:generic-api-key:1" },
+  { "RuleID": "aws-access-token", "Description": "AWS Access Key", "StartLine": 2, "EndLine": 2, "Match": "KEY=FAKE-PREFIX...", "Secret": "FAKE-PREFIX...", "File": "/repo/.env", "Entropy": 3.9 },
+  { "RuleID": "generic-api-key", "StartLine": 3, "EndLine": 3, "Match": "KEY=", "Secret": "", "File": "/repo/.env" },
+  { "RuleID": "generic-api-key", "StartLine": 4, "EndLine": 4, "Match": "KEY=x", "File": "/repo/.env" },
+  { "RuleID": "generic-api-key", "StartLine": 5, "EndLine": 5, "Match": "KEY=x", "Secret": null, "File": "/repo/.env" },
+  { "RuleID": "generic-api-key", "StartLine": 6, "EndLine": 6, "Match": "KEY=********", "Secret": "********", "File": "/repo/.env" },
+  { "RuleID": "generic-api-key", "StartLine": 7, "EndLine": 7, "Match": "KEY=REDACTED", "Secret": "REDACTED", "File": "/repo/we|rd/x%y.env" }
+]

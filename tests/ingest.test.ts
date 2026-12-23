@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadScans } from '../src/cli/load.js';
 import { guardStdioErrors } from '../src/cli/stdio.js';
 import { runCli, runCliClosedStdout } from './helpers/run-cli.js';
+import { testKeyProvider } from './helpers/keys.js';
 import {
   describeIngest,
   diagnosticLine,
@@ -48,7 +49,7 @@ describe('loadScans: per-input status', () => {
       'osv-a.json': { fixture: 'osv-sample.json' },
       'gitleaks-a.json': { fixture: 'gitleaks-sample.json' },
     });
-    const r = loadScans(dir, BOTH);
+    const r = loadScans(dir, BOTH, { keyProvider: testKeyProvider() });
     expect(find(r, 'osv-scanner', 'a')).toMatchObject({ status: 'success', findingCount: 3 });
     expect(find(r, 'gitleaks', 'a')).toMatchObject({ status: 'success', findingCount: 2 });
     expect(find(r, 'gitleaks', 'a').findings.length).toBe(2);
