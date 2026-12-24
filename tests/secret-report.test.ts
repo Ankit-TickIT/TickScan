@@ -12,6 +12,7 @@ import { mergeFindings } from '../src/core/dedup.js';
 import { ingestExitCode, warningLines, type IngestWarning } from '../src/core/ingest.js';
 import { INVALID_CANARY_KEY, TEST_KEY, noKeyProvider, testKeyProvider } from './helpers/keys.js';
 import { runCli } from './helpers/run-cli.js';
+import { copyScansWithout } from './helpers/scans-without.js';
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -155,7 +156,7 @@ describe('location-identity warnings: loader', () => {
   });
 
   it('keeps unrecognised-file warnings and adds identity warnings after them', () => {
-    const dir = makeDir({ 'gitleaks-a.json': [row({ Secret: 'REDACTED' })], 'trivy-x.json': '{}' });
+    const dir = makeDir({ 'gitleaks-a.json': [row({ Secret: 'REDACTED' })], 'snyk-x.json': '{}' });
     const w = loadScans(dir, ['gitleaks'], { keyProvider: noKeyProvider() }).warnings;
     expect(w.map((x) => x.code)).toEqual(['UNRECOGNISED_FILE', 'LOCATION_IDENTITY']);
   });
@@ -326,7 +327,9 @@ describe('real redacted corpus', () => {
     const backendEnvLines = dataRows.filter((c) => c[2] === 'cpq-backend' && c[4] === 'generic-api-key' && c[5] === '.env').map((c) => Number(c[6]));
     expect(backendEnvLines.length).toBeGreaterThan(5);
     expect(backendEnvLines).toEqual([...backendEnvLines].sort((a, b) => a - b));
-    const m = runCli(['summarize', scans], { env });
+    const osvOnly = copyScansWithout(scans, 'trivy');
+    const m = runCli(['summarize', osvOnly], { env });
+    rmSync(osvOnly, { recursive: true, force: true });
     expect(m.status).toBe(0);
     expect(m.stdout).toContain('Secrets (3 of 3 gitleaks inputs ingested): 30 findings {');
     expect(m.stdout).not.toContain('findings at');

@@ -12,7 +12,9 @@ import {
   type IngestWarning,
   type ToolId,
 } from '../core/ingest.js';
-import { jsonErrorPosition } from '../core/util.js';
+import { mergeByAlias, mergeByKey } from '../core/dedup.js';
+import type { Finding } from '../core/schema.js';
+import { byCodeUnit, jsonErrorPosition } from '../core/util.js';
 
 const MAX_ISSUES = 5;
 
@@ -67,6 +69,32 @@ function skippedWarning(r: IngestResult): IngestWarning | undefined {
   return { code: 'FINDINGS_SKIPPED', tool: r.tool, repo: r.repo, noLocation: r.skippedNoLocation };
 }
 
+function skippedResultWarnings(r: IngestResult): IngestWarning[] {
+  if (r.status !== 'success') return [];
+  const out: IngestWarning[] = [];
+  for (const [cls, count] of Object.entries(r.skippedClasses ?? {}).sort(([a], [b]) => byCodeUnit(a, b))) {
+    out.push({ code: 'SKIPPED_CLASS', tool: r.tool, repo: r.repo, class: cls, count });
+  }
+  for (const [type, count] of Object.entries(r.skippedEcosystems ?? {}).sort(([a], [b]) => byCodeUnit(a, b))) {
+    out.push({ code: 'SKIPPED_ECOSYSTEM', tool: r.tool, repo: r.repo, type, count });
+  }
+  return out;
+}
+
+// Counts of advisory groups that could not be merged across scanners, per repo. Counts only.
+function ambiguousAliasWarnings(results: readonly IngestResult[]): IngestWarning[] {
+  const byRepo = new Map<string, Finding[]>();
+  for (const r of results) {
+    if (r.status === 'success') byRepo.set(r.repo, [...(byRepo.get(r.repo) ?? []), ...r.findings.filter((f) => f.category === 'sca')]);
+  }
+  const out: IngestWarning[] = [];
+  for (const repo of [...byRepo.keys()].sort(byCodeUnit)) {
+    const { ambiguous } = mergeByAlias(mergeByKey(byRepo.get(repo)!));
+    if (ambiguous > 0) out.push({ code: 'AMBIGUOUS_ALIAS', repo, count: ambiguous });
+  }
+  return out;
+}
+
 function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
   const inputPath = join(dir, `${scanner.filePrefix}-${repo}.${scanner.ext ?? 'json'}`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
@@ -93,7 +121,7 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: Parse
   }
 
   try {
-    const stats = { noLocation: 0 };
+    const stats = { noLocation: 0, skippedClasses: {} as Record<string, number>, skippedEcosystems: {} as Record<string, number> };
     const findings = scanner.parse(raw, repo, { ...ctx, stats });
     return {
       ...base,
@@ -101,6 +129,8 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: Parse
       findingCount: findings.length,
       findings,
       ...(stats.noLocation > 0 && { skippedNoLocation: stats.noLocation }),
+      ...(Object.keys(stats.skippedClasses).length > 0 && { skippedClasses: stats.skippedClasses }),
+      ...(Object.keys(stats.skippedEcosystems).length > 0 && { skippedEcosystems: stats.skippedEcosystems }),
     };
   } catch (e) {
     if (e instanceof FingerprintError) {
@@ -197,6 +227,8 @@ export function loadScans(
     if (w) warnings.push(w);
     const sk = skippedWarning(r);
     if (sk) warnings.push(sk);
+    warnings.push(...skippedResultWarnings(r));
   }
+  warnings.push(...ambiguousAliasWarnings(results));
   return { dir, repos, results, warnings };
 }

@@ -334,26 +334,26 @@ describe('input hygiene: unrecognised files', () => {
   const unrecognised = (r: IngestReport) => r.warnings.flatMap((w) => (w.code === 'UNRECOGNISED_FILE' ? [w.file] : []));
 
   it('warns about unrecognised .json and .sarif names only, and never opens them', () => {
-    const names = ['OSV-upper.json', 'trivy-x.json', 'osv.json', 'x.sarif', 'X.JSON'];
+    const names = ['OSV-upper.json', 'snyk-x.json', 'osv.json', 'x.sarif', 'X.JSON'];
     const dir = makeDir({ 'osv-a.json': '{}', 'gl.toml': 'x', 'notes.txt': 'x', ...Object.fromEntries(names.map((n) => [n, 'CANARY_CONTENT'])) });
     const r = loadScans(dir, ['osv-scanner']);
-    expect(unrecognised(r)).toEqual(['OSV-upper.json', 'X.JSON', 'osv.json', 'trivy-x.json', 'x.sarif']);
+    expect(unrecognised(r)).toEqual(['OSV-upper.json', 'X.JSON', 'osv.json', 'snyk-x.json', 'x.sarif']);
     expect(r.warnings.every((w) => w.code === 'UNRECOGNISED_FILE')).toBe(true);
     expect(readPaths()).toEqual([join(dir, 'osv-a.json')]);
   });
 
   it('only considers scanners the command expects: secrets ignores osv files silently', () => {
-    const dir = makeDir({ 'gitleaks-a.json': '[]', 'osv-a.json': 'CANARY', 'osv-.json': 'CANARY', 'trivy-a.json': '{}' });
+    const dir = makeDir({ 'gitleaks-a.json': '[]', 'osv-a.json': 'CANARY', 'osv-.json': 'CANARY', 'snyk-a.json': '{}' });
     const r = loadScans(dir, ['gitleaks']);
-    expect(unrecognised(r)).toEqual(['trivy-a.json']);
+    expect(unrecognised(r)).toEqual(['snyk-a.json']);
     expect(r.results.map((x) => x.tool)).toEqual(['gitleaks']);
     expect(readPaths()).toEqual([join(dir, 'gitleaks-a.json')]);
   });
 
   it('a directory with only unrecognised files is NO_INPUTS and still lists them', () => {
-    const r = loadScans(makeDir({ 'trivy-x.json': '{}' }), ['osv-scanner']);
+    const r = loadScans(makeDir({ 'snyk-x.json': '{}' }), ['osv-scanner']);
     expect(r.problem).toBe('NO_INPUTS');
-    expect(unrecognised(r)).toEqual(['trivy-x.json']);
+    expect(unrecognised(r)).toEqual(['snyk-x.json']);
   });
 
   it('shows at most 10 names, then +N more', () => {
@@ -372,11 +372,11 @@ describe('input hygiene: unrecognised files', () => {
   });
 
   it('CLI: warnings are printed and do not change the exit code', () => {
-    const dir = makeDir({ 'osv-a.json': '{}', 'gitleaks-a.json': '[]', 'trivy-x.json': '{}' });
+    const dir = makeDir({ 'osv-a.json': '{}', 'gitleaks-a.json': '[]', 'snyk-x.json': '{}' });
     const r = runCli(['summarize', dir]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Warnings (these do not affect the exit code)');
-    expect(r.stdout).toContain('trivy-x.json');
+    expect(r.stdout).toContain('snyk-x.json');
     expect(r.stdout).toContain('Expected file names: osv-<repo>.json, gitleaks-<repo>.json');
     expect(r.stderr).toBe('');
     // secrets lists only its own pattern

@@ -158,7 +158,7 @@ describe('secret canaries: input hygiene paths', () => {
     writeFileSync(join(dir, 'gitleaks-ok.json'), rows);
     writeFileSync(join(dir, 'gitleaks-bad id.json'), rows); // invalid repo id: must not be parsed
     writeFileSync(join(dir, 'gitleaks-.json'), rows);
-    writeFileSync(join(dir, 'trivy-x.json'), 'CANARY_UNRECOGNISED'); // unrecognised: must not be opened
+    writeFileSync(join(dir, 'snyk-x.json'), 'CANARY_UNRECOGNISED'); // unrecognised: must not be opened
     writeFileSync(join(dir, 'OSV-x.json'), rows);
     writeFileSync(join(dir, 'x.sarif'), 'CANARY_SARIF');
   });
@@ -169,7 +169,7 @@ describe('secret canaries: input hygiene paths', () => {
     expect(out).not.toContain(CANARY);
     expect(out).toContain('INVALID_REPO_ID');
     expect(out).toContain('(empty)');
-    expect(out).toContain('trivy-x.json');
+    expect(out).toContain('snyk-x.json');
     expect(status).toBe(2);
   });
 });

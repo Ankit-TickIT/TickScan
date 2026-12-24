@@ -101,6 +101,12 @@ high 7/4/0, medium 114/32/22, low 368/87/2, and confidence is `high` everywhere.
 
 ## 3. M5b design: Trivy, dependency vulnerabilities only
 
+**Implemented as built (differs from the text below where noted):** only `Type: npm` is supported (`yarn`/`pnpm`
+are skipped as unsupported ecosystems); there is no reserved `dev-` prefix, so `trivy-dev-<repo>.json` is
+repository `dev-<repo>` like every other scanner; the alias pass refuses a component in which one scanner
+would contribute two distinct advisory keys (`AMBIGUOUS_ALIAS`, counts only) and otherwise uses union-find;
+`sources[].severity` is stamped on every dependency finding when merging and the highest per source is kept.
+
 New adapter `src/adapters/trivy.ts`, registry entry `trivy` (`filePrefix: 'trivy'`, json), `TOOL_IDS` gains
 `trivy`.
 

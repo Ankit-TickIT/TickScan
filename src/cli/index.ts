@@ -24,9 +24,9 @@ const USAGE =
   'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]\n' +
   '       tickscan report --fix-first [scansDir] [--allow-partial]\n' +
   '       tickscan keygen [--out <file>]';
-const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks', 'opengrep'];
+const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks', 'opengrep', 'trivy'];
 const SECRETS_TOOLS: readonly ToolId[] = ['gitleaks'];
-const REPORT_TOOLS: readonly ToolId[] = ['osv-scanner'];
+const REPORT_TOOLS: readonly ToolId[] = ['osv-scanner', 'trivy'];
 
 const result = (report: IngestReport, tool: ToolId, repo: string) =>
   report.results.find((r) => r.tool === tool && r.repo === repo);

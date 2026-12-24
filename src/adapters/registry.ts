@@ -4,11 +4,12 @@ import type { ToolId } from '../core/ingest.js';
 import { gitleaksToFindings } from './gitleaks.js';
 import { osvToFindings } from './osv.js';
 import { opengrepToFindings, type OpengrepStats } from './opengrep.js';
+import { trivyToFindings, type TrivyStats } from './trivy.js';
 
 // Per-run services handed to adapters. Adapters take what they need from it; nothing is global.
 export interface ParseContext {
   keyProvider: KeyProvider; // lazy: resolves the fingerprint key only when a usable secret is found
-  stats?: OpengrepStats; // per-input counts of results an adapter had to skip
+  stats?: OpengrepStats & TrivyStats; // per-input counts of results an adapter had to skip
 }
 
 // Explicit list of supported scanners. Add a scanner by adding one entry here.
@@ -30,4 +31,5 @@ export const SCANNERS: Record<ToolId, ScannerSource> = {
     parse: (raw, repo, ctx) => gitleaksToFindings(raw, repo, undefined, ctx.keyProvider),
   },
   opengrep: { tool: 'opengrep', filePrefix: 'opengrep', ext: 'sarif', optional: true, parse: (raw, repo, ctx) => opengrepToFindings(raw, repo, undefined, ctx.stats) },
+  trivy: { tool: 'trivy', filePrefix: 'trivy', optional: true, parse: (raw, repo, ctx) => trivyToFindings(raw, repo, ctx.stats) },
 };

@@ -9,6 +9,7 @@ import { buildFixFirst, type FixFirstItem, type FixFirstReport } from '../src/co
 import { Finding } from '../src/core/schema.js';
 import { compareSemVer, parseSemVer } from '../src/core/semver.js';
 import { runCli } from './helpers/run-cli.js';
+import { copyScansWithout } from './helpers/scans-without.js';
 
 // ---------------------------------------------------------------------------------------------
 // builders
@@ -669,11 +670,13 @@ describe('fix-first: real corpus', () => {
   });
 
   it.skipIf(!present)('works through the CLI without any fingerprint key, with the same totals', () => {
-    const r = runCli(['report', '--fix-first', scans], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } });
+    const osvOnly = copyScansWithout(scans, 'trivy');
+    const r = runCli(['report', '--fix-first', osvOnly], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } });
     expect(r.status).toBe(0);
     expect(r.stderr).toBe('');
     expect(r.stdout).toContain('Fix-first (3 of 3 dependency inputs ingested): 101 upgrades resolve 485 of 612 dependency findings in 3 repositories; 127 have no compatible fix identified.');
-    const sum = runCli(['summarize', scans], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } });
+    const sum = runCli(['summarize', osvOnly], { env: { TICKSCAN_FINGERPRINT_KEY: undefined } });
+    rmSync(osvOnly, { recursive: true, force: true });
     expect(sum.stdout).toContain('Across repos (3 of 3 dependency inputs ingested): 612 findings -> 546 unique issues (66 duplicates, 11%)');
   });
 });
