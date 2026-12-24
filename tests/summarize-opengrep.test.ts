@@ -182,3 +182,42 @@ describe('security info column', () => {
     expect(row.unique).toBe('3');
   });
 });
+
+describe('skipped results without locations (CLI)', () => {
+  it('summarize exits 0, counts the valid finding and warns with counts only', () => {
+    const rid = 'rules.js.security.RULE-CANARY';
+    const doc = {
+      runs: [
+        {
+          tool: {
+            driver: {
+              rules: [{ id: rid, defaultConfiguration: { level: 'error' }, properties: { precision: 'high', tags: ['CWE-89'] } }],
+            },
+          },
+          results: [
+            {
+              ruleId: rid,
+              message: { text: 'MESSAGE-CANARY' },
+              locations: [
+                { physicalLocation: { artifactLocation: { uri: '/src/PATH-CANARY.ts' }, region: { startLine: 1, snippet: { text: 'SNIPPET-CANARY' } } } },
+              ],
+            },
+            { ruleId: rid, message: { text: 'MESSAGE-CANARY' } },
+            { ruleId: rid, message: { text: 'MESSAGE-CANARY' }, locations: [] },
+          ],
+        },
+      ],
+    };
+    const r = runCli(['summarize', makeDir({ ...base(['a']), 'opengrep-a.sarif': JSON.stringify(doc) })]);
+    expect(r.status).toBe(0);
+    const row = sastRow(r.stdout, 'a');
+    expect(row.raw).toBe('1');
+    expect(row.unique).toBe('1');
+    expect(r.stdout).toContain('2 scanner result(s) were skipped because they had no location');
+    expect(r.stdout).toContain('opengrep a: 2');
+    for (const c of ['PATH-CANARY', 'SNIPPET-CANARY', 'MESSAGE-CANARY', 'RULE-CANARY']) {
+      expect(r.stdout).not.toContain(c);
+      expect(r.stderr).not.toContain(c);
+    }
+  });
+});
