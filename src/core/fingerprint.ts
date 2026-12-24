@@ -81,8 +81,9 @@ export class FingerprintError extends Error {
   constructor(code: FingerprintErrorCode, source?: KeySource, problem?: KeyProblem) {
     super(
       code === 'FINGERPRINT_KEY_MISSING'
-        ? `${code}: no fingerprint key is configured. Set ${KEY_ENV} or ${KEY_FILE_ENV}, or create ` +
-            `${SOURCE_LABEL['default-file']} with "tickscan keygen".`
+        ? `${code}: no fingerprint key is configured. Set ${KEY_ENV} or ${KEY_FILE_ENV} to a ` +
+            `base64url key of at least ${MIN_KEY_BYTES} bytes, or run "tickscan keygen" to create ` +
+            `${SOURCE_LABEL['default-file']}.`
         : code === 'UNUSABLE_SECRET'
           ? `${code}: the value cannot be fingerprinted`
           : `${code}: ${source ? SOURCE_LABEL[source] : 'key'} is not usable (${problem ?? 'invalid'})`,
@@ -92,6 +93,13 @@ export class FingerprintError extends Error {
     this.source = source;
     this.problem = problem;
   }
+}
+
+// Short, fixed-text description for ingestion diagnostics: where the key comes from and why it
+// was rejected, never the key itself.
+export function keyErrorDetail(e: FingerprintError): string {
+  if (e.code === 'FINGERPRINT_KEY_MISSING') return `set ${KEY_ENV} or ${KEY_FILE_ENV}, or run tickscan keygen`;
+  return `${e.source ? SOURCE_LABEL[e.source] : 'key'}: ${e.problem ?? 'invalid'}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -191,7 +199,7 @@ export function defaultKeyFile(homeDir: string = homedir()): string {
 // Order: TICKSCAN_FINGERPRINT_KEY, then TICKSCAN_FINGERPRINT_KEY_FILE, then ~/.tickscan/fingerprint.key.
 // A source that is configured but unusable is an error. It never falls through to the next source,
 // because that would silently change secret identity. Only an absent default file moves on to
-// "missing". Nothing is ever generated here: keys come from an explicit "tickscan keygen".
+// "missing". Nothing is ever generated here: keys are created outside this module.
 export function resolveKey(opts: ResolveOptions = {}): FingerprintKey {
   const env = opts.env ?? process.env;
 

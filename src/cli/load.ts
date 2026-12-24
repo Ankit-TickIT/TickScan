@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ZodError } from 'zod';
-import { SCANNERS, type ScannerSource } from '../adapters/registry.js';
+import { SCANNERS, type ParseContext, type ScannerSource } from '../adapters/registry.js';
+import { FingerprintError, createKeyProvider, keyErrorDetail, type KeyProvider } from '../core/fingerprint.js';
 import {
   displayInvalidRepoId,
   isValidRepoId,
@@ -20,7 +21,7 @@ const MAX_ISSUES = 5;
 // The id group is deliberately permissive here; it is validated separately so that an
 // invalid id is reported instead of silently skipped.
 const INPUT_FILE = new RegExp(
-  `^(${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.*)\\.json$`,
+  `^(${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.*)\\.(json|sarif)$`,
 );
 const SCANNER_LIKE = /\.(json|sarif)$/i;
 
@@ -39,8 +40,21 @@ function shapeDetail(e: ZodError): string {
   return shown.join('; ') + (more > 0 ? `; +${more} more` : '');
 }
 
-function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestResult {
-  const inputPath = join(dir, `${scanner.filePrefix}-${repo}.json`);
+// Counts only: how many findings of this input had to use location-based identity, by reason.
+function locationIdentityWarning(r: IngestResult): IngestWarning | undefined {
+  if (r.status !== 'success') return undefined;
+  let redacted = 0;
+  let noSecret = 0;
+  for (const f of r.findings) {
+    if (f.identity?.kind !== 'location') continue;
+    if (f.identity.reason === 'redacted') redacted++;
+    else noSecret++;
+  }
+  return redacted + noSecret === 0 ? undefined : { code: 'LOCATION_IDENTITY', tool: r.tool, repo: r.repo, redacted, noSecret };
+}
+
+function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
+  const inputPath = join(dir, `${scanner.filePrefix}-${repo}.${scanner.ext ?? 'json'}`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
 
   let text: string;
@@ -65,9 +79,17 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestRes
   }
 
   try {
-    const findings = scanner.parse(raw, repo);
+    const findings = scanner.parse(raw, repo, ctx);
     return { ...base, status: 'success', findingCount: findings.length, findings };
   } catch (e) {
+    if (e instanceof FingerprintError) {
+      // A usable secret was found but identity cannot be derived. Fail the whole input rather than
+      // fall back to a weaker identity. Only fixed text, the key source and a reason code are reported.
+      if (e.code === 'FINGERPRINT_KEY_MISSING' || e.code === 'FINGERPRINT_KEY_INVALID') {
+        return { ...base, status: 'failed', error: { code: e.code, detail: keyErrorDetail(e) } };
+      }
+      return { ...base, status: 'failed', error: { code: 'ADAPTER_ERROR' } };
+    }
     if (e instanceof ZodError) {
       return { ...base, status: 'failed', error: { code: 'INVALID_SHAPE', detail: shapeDetail(e) } };
     }
@@ -79,7 +101,14 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string): IngestRes
 // so a command never reports (or fails on) scanners it does not need.
 // Directory entries are only ever inspected by name here; unrecognised and invalid-id
 // files are never opened.
-export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
+// `opts.keyProvider` supplies the fingerprint key (lazy, so it is only used when an input holds a
+// usable secret). It defaults to a provider reading the environment, created once per call.
+export function loadScans(
+  dir: string,
+  tools: readonly ToolId[],
+  opts: { keyProvider?: KeyProvider } = {},
+): IngestReport {
+  const ctx: ParseContext = { keyProvider: opts.keyProvider ?? createKeyProvider() };
   let names: string[];
   try {
     names = readdirSync(dir).sort();
@@ -99,7 +128,8 @@ export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
   const warnings: IngestWarning[] = [];
   for (const name of names) {
     const m = INPUT_FILE.exec(name);
-    if (!m) {
+    const scanner = m ? Object.values(SCANNERS).find((s) => s.filePrefix === m[1]) : undefined;
+    if (!m || !scanner || m[3] !== (scanner.ext ?? 'json')) {
       if (SCANNER_LIKE.test(name)) warnings.push({ code: 'UNRECOGNISED_FILE', file: name });
       continue;
     }
@@ -109,8 +139,7 @@ export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
       continue;
     }
     // Files of scanners this command does not expect are ignored, like any other command-irrelevant input.
-    const scanner = Object.values(SCANNERS).find((s) => s.filePrefix === m[1]);
-    if (scanner && tools.includes(scanner.tool)) {
+    if (tools.includes(scanner.tool)) {
       rejected.push({
         tool: scanner.tool,
         repo: displayInvalidRepoId(id),
@@ -129,8 +158,12 @@ export function loadScans(dir: string, tools: readonly ToolId[]): IngestReport {
 
   const results: IngestResult[] = [];
   for (const repo of repos) {
-    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo));
+    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo, ctx));
   }
   results.push(...rejected);
+  for (const r of results) {
+    const w = locationIdentityWarning(r);
+    if (w) warnings.push(w);
+  }
   return { dir, repos, results, warnings };
 }

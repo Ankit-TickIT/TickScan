@@ -6,12 +6,18 @@ type Source = Finding['sources'][number];
 
 const CONFIDENCE_RANK = { low: 1, medium: 2, high: 3 } as const;
 // A positively established prod wins. unknown outranks optional and dev because it could be prod.
-const SCOPE_PRECEDENCE: Record<Scope, number> = { prod: 3, unknown: 2, optional: 1, dev: 0 };
+export const SCOPE_PRECEDENCE: Record<Scope, number> = { prod: 3, unknown: 2, optional: 1, dev: 0 };
 
 // What a finding is, as opposed to where it was seen: findings may only merge when this matches.
 // The key is expected to encode it already; this is the guard against a key collision.
-export const identityOf = (f: Finding): string =>
-  JSON.stringify([f.category, f.pkg ? [f.pkg.ecosystem, f.pkg.name, f.pkg.version] : null]);
+// Non-secret findings use exactly the original form. A secret that carries an identity adds its
+// kind and fingerprint (or reason), so different secrets and content-vs-location identities never merge.
+export const identityOf = (f: Finding): string => {
+  const base = [f.category, f.pkg ? [f.pkg.ecosystem, f.pkg.name, f.pkg.version] : null];
+  if (f.category !== 'secret' || !f.identity) return JSON.stringify(base);
+  const id = f.identity;
+  return JSON.stringify([...base, id.kind === 'content' ? ['content', id.fingerprint, id.keyId] : ['location', id.reason]]);
+};
 export const identityHash = (f: Finding): string => hash(identityOf(f), 8);
 
 // Scope evidence is per location. A location without scope is unknown, never assumed prod.
@@ -33,11 +39,22 @@ const optionalCompare = (a: string | number | undefined, b: string | number | un
 function distinctLocations(list: Finding[]): Location[] {
   const seen = new Map<string, Location>();
   for (const l of list.flatMap((f) => f.locations)) {
-    const k = JSON.stringify([l.path, l.startLine ?? null, l.scope ?? null]);
-    if (!seen.has(k)) seen.set(k, { path: l.path, ...(l.startLine !== undefined && { startLine: l.startLine }), ...(l.scope && { scope: l.scope }) });
+    const k = JSON.stringify([l.path, l.startLine ?? null, l.scope ?? null, l.ruleId ?? null]);
+    if (!seen.has(k)) {
+      seen.set(k, {
+        path: l.path,
+        ...(l.startLine !== undefined && { startLine: l.startLine }),
+        ...(l.scope && { scope: l.scope }),
+        ...(l.ruleId !== undefined && { ruleId: l.ruleId }),
+      });
+    }
   }
   return [...seen.values()].sort(
-    (a, b) => byCodeUnit(a.path, b.path) || optionalCompare(a.startLine, b.startLine) || optionalCompare(a.scope, b.scope),
+    (a, b) =>
+      byCodeUnit(a.path, b.path) ||
+      optionalCompare(a.startLine, b.startLine) ||
+      optionalCompare(a.scope, b.scope) ||
+      optionalCompare(a.ruleId, b.ruleId),
   );
 }
 
@@ -58,7 +75,10 @@ function mergeGroup(list: Finding[], collidedWith: string | undefined): Finding 
   const winners = list.filter((f) => f.severity === severity);
   const scores = winners.map((f) => f.score).filter((s): s is number => s !== undefined);
   const confidences = list.map((f) => f.confidence).filter((c): c is NonNullable<Finding['confidence']> => c !== undefined);
-  const ruleIds = list.map((f) => f.ruleId).filter((r): r is string => r !== undefined).sort(byCodeUnit);
+  const ruleIds = uniq([
+    ...list.map((f) => f.ruleId).filter((r): r is string => r !== undefined),
+    ...list.flatMap((f) => f.locations.map((l) => l.ruleId)).filter((r): r is string => r !== undefined),
+  ]).sort(byCodeUnit);
   const suffix = collidedWith === undefined ? undefined : `~${collidedWith}`;
   const baseId = list.map((f) => (suffix && f.id.endsWith(suffix) ? f.id.slice(0, -suffix.length) : f.id)).sort(byCodeUnit)[0]!;
   const first = list[0]!;
@@ -78,6 +98,8 @@ function mergeGroup(list: Finding[], collidedWith: string | undefined): Finding 
   if (scores.length > 0) merged.score = Math.max(...scores);
   if (confidences.length > 0) merged.confidence = confidences.reduce((a, b) => (CONFIDENCE_RANK[b] > CONFIDENCE_RANK[a] ? b : a));
   if (ruleIds[0] !== undefined) merged.ruleId = ruleIds[0];
+  // Members of a group share one identity (it is part of the partition), so the first is representative.
+  if (first.identity) merged.identity = structuredClone(first.identity);
   if (first.pkg) {
     const { ecosystem, name, version } = first.pkg;
     merged.pkg = { ecosystem, name, version, scope: reconcileScope(list.flatMap(locationScopes)) };

@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadScans } from '../src/cli/load.js';
 import { guardStdioErrors } from '../src/cli/stdio.js';
 import { runCli, runCliClosedStdout } from './helpers/run-cli.js';
+import { testKeyProvider } from './helpers/keys.js';
 import {
   describeIngest,
   diagnosticLine,
@@ -48,7 +49,7 @@ describe('loadScans: per-input status', () => {
       'osv-a.json': { fixture: 'osv-sample.json' },
       'gitleaks-a.json': { fixture: 'gitleaks-sample.json' },
     });
-    const r = loadScans(dir, BOTH);
+    const r = loadScans(dir, BOTH, { keyProvider: testKeyProvider() });
     expect(find(r, 'osv-scanner', 'a')).toMatchObject({ status: 'success', findingCount: 3 });
     expect(find(r, 'gitleaks', 'a')).toMatchObject({ status: 'success', findingCount: 2 });
     expect(find(r, 'gitleaks', 'a').findings.length).toBe(2);
@@ -330,12 +331,13 @@ describe('input hygiene: unrecognised files', () => {
   beforeEach(() => {
     vi.mocked(readFileSync).mockClear();
   });
+  const unrecognised = (r: IngestReport) => r.warnings.flatMap((w) => (w.code === 'UNRECOGNISED_FILE' ? [w.file] : []));
 
   it('warns about unrecognised .json and .sarif names only, and never opens them', () => {
     const names = ['OSV-upper.json', 'trivy-x.json', 'osv.json', 'x.sarif', 'X.JSON'];
     const dir = makeDir({ 'osv-a.json': '{}', 'gl.toml': 'x', 'notes.txt': 'x', ...Object.fromEntries(names.map((n) => [n, 'CANARY_CONTENT'])) });
     const r = loadScans(dir, ['osv-scanner']);
-    expect(r.warnings.map((w) => w.file)).toEqual(['OSV-upper.json', 'X.JSON', 'osv.json', 'trivy-x.json', 'x.sarif']);
+    expect(unrecognised(r)).toEqual(['OSV-upper.json', 'X.JSON', 'osv.json', 'trivy-x.json', 'x.sarif']);
     expect(r.warnings.every((w) => w.code === 'UNRECOGNISED_FILE')).toBe(true);
     expect(readPaths()).toEqual([join(dir, 'osv-a.json')]);
   });
@@ -343,7 +345,7 @@ describe('input hygiene: unrecognised files', () => {
   it('only considers scanners the command expects: secrets ignores osv files silently', () => {
     const dir = makeDir({ 'gitleaks-a.json': '[]', 'osv-a.json': 'CANARY', 'osv-.json': 'CANARY', 'trivy-a.json': '{}' });
     const r = loadScans(dir, ['gitleaks']);
-    expect(r.warnings.map((w) => w.file)).toEqual(['trivy-a.json']);
+    expect(unrecognised(r)).toEqual(['trivy-a.json']);
     expect(r.results.map((x) => x.tool)).toEqual(['gitleaks']);
     expect(readPaths()).toEqual([join(dir, 'gitleaks-a.json')]);
   });
@@ -351,7 +353,7 @@ describe('input hygiene: unrecognised files', () => {
   it('a directory with only unrecognised files is NO_INPUTS and still lists them', () => {
     const r = loadScans(makeDir({ 'trivy-x.json': '{}' }), ['osv-scanner']);
     expect(r.problem).toBe('NO_INPUTS');
-    expect(r.warnings.map((w) => w.file)).toEqual(['trivy-x.json']);
+    expect(unrecognised(r)).toEqual(['trivy-x.json']);
   });
 
   it('shows at most 10 names, then +N more', () => {

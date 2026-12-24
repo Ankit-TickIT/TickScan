@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { osvToFindings } from '../src/adapters/osv.js';
 import { loadScans } from '../src/cli/load.js';
-import { groupByKey, hasScopeConflict, identityHash, locationScopes, mergeFindings } from '../src/core/dedup.js';
-import { Finding } from '../src/core/schema.js';
+import { groupByKey, hasScopeConflict, identityHash, identityOf, locationScopes, mergeFindings } from '../src/core/dedup.js';
+import { Finding, Identity } from '../src/core/schema.js';
 import { canonicalAdvisory, escapeKeyPart } from '../src/core/util.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -440,4 +440,274 @@ describe('osv adapter: per-location scope', () => {
       expect(f.pkg!.scope).toBe(expected);
     },
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// Secret identity: schema, merge guard, per-location rules
+// ---------------------------------------------------------------------------------------------
+
+describe('Identity schema', () => {
+  const fp = (c: string) => `v1:${c.repeat(32)}`;
+  it('accepts content and location identities', () => {
+    expect(Identity.parse({ kind: 'content', fingerprint: fp('a'), keyId: '40c65248' })).toEqual({ kind: 'content', fingerprint: fp('a'), keyId: '40c65248' });
+    expect(Identity.parse({ kind: 'location', reason: 'redacted' })).toEqual({ kind: 'location', reason: 'redacted' });
+    expect(Identity.parse({ kind: 'location', reason: 'no-secret' })).toEqual({ kind: 'location', reason: 'no-secret' });
+  });
+
+  it.each([
+    ['unknown kind', { kind: 'plain', fingerprint: fp('a') }],
+    ['content without a key id', { kind: 'content', fingerprint: fp('a') }],
+    ['content without a fingerprint', { kind: 'content', keyId: '40c65248' }],
+    ['fingerprint with another version', { kind: 'content', fingerprint: `v2:${'a'.repeat(32)}`, keyId: '40c65248' }],
+    ['fingerprint too short (64 bits)', { kind: 'content', fingerprint: `v1:${'a'.repeat(16)}`, keyId: '40c65248' }],
+    ['fingerprint with upper-case hex', { kind: 'content', fingerprint: `v1:${'A'.repeat(32)}`, keyId: '40c65248' }],
+    ['a raw-looking value in the fingerprint field', { kind: 'content', fingerprint: 'CANARY_SECRET_VALUE', keyId: '40c65248' }],
+    ['key id of the wrong length', { kind: 'content', fingerprint: fp('a'), keyId: '40c652' }],
+    ['location without a reason', { kind: 'location' }],
+    ['location with an unknown reason', { kind: 'location', reason: 'because' }],
+  ])('rejects %s', (_label, value) => {
+    expect(Identity.safeParse(value).success).toBe(false);
+  });
+
+  it('drops unknown fields instead of carrying them', () => {
+    const parsed = Identity.parse({ kind: 'location', reason: 'redacted', secret: 'CANARY_EXTRA' });
+    expect(JSON.stringify(parsed)).not.toContain('CANARY_');
+  });
+
+  it('is optional on a finding and keeps ruleId on locations', () => {
+    const f = Finding.parse({
+      id: 'x', key: 'k', repo: 'r', category: 'secret', title: 't', severity: 'high',
+      locations: [{ path: 'a.ts', startLine: 1, ruleId: 'aws-access-token' }], sources: [{ tool: 'gitleaks' }],
+    });
+    expect(f.identity).toBeUndefined();
+    expect(f.locations[0]).toEqual({ path: 'a.ts', startLine: 1, ruleId: 'aws-access-token' });
+  });
+});
+
+describe('identityOf', () => {
+  it('keeps the exact original form for SCA findings and for secrets without an identity', () => {
+    expect(identityOf(mk())).toBe('["sca",["npm","pkg","1.0.0"]]');
+    expect(identityOf(mk({ category: 'secret', pkg: undefined }))).toBe('["secret",null]');
+  });
+
+  it('ignores an identity on non-secret findings, so SCA identity cannot change', () => {
+    const withId = mk({ identity: { kind: 'location', reason: 'redacted' } });
+    expect(identityOf(withId)).toBe(identityOf(mk()));
+    expect(identityHash(withId)).toBe(identityHash(mk()));
+  });
+
+  it('includes the kind, fingerprint and key id for secrets with a content identity', () => {
+    const a = secret({ fp: 'a' });
+    expect(identityOf(a)).toBe(`["secret",null,["content","v1:${'a'.repeat(32)}","40c65248"]]`);
+    expect(identityOf(a)).not.toBe(identityOf(secret({ fp: 'b' })));
+    expect(identityOf(a)).not.toBe(identityOf(secret({ fp: 'a', keyId: '11111111' })));
+  });
+
+  it('separates location identities from content identities and by reason', () => {
+    const loc = secret({ identity: { kind: 'location', reason: 'redacted' } });
+    expect(identityOf(loc)).not.toBe(identityOf(secret({ fp: 'a' })));
+    expect(identityOf(loc)).not.toBe(identityOf(secret({ identity: { kind: 'location', reason: 'no-secret' } })));
+  });
+});
+
+const SECRET_KEY = `secret|v1:${'a'.repeat(32)}`;
+function secret(o: { fp?: string; keyId?: string; key?: string; repo?: string; identity?: unknown; locations?: unknown[]; sources?: unknown[]; ruleId?: string; id?: string; severity?: string } = {}): Finding {
+  const identity = o.identity ?? { kind: 'content', fingerprint: `v1:${(o.fp ?? 'a').repeat(32)}`, keyId: o.keyId ?? '40c65248' };
+  return Finding.parse({
+    id: o.id ?? 'secret-x', key: o.key ?? `secret|v1:${(o.fp ?? 'a').repeat(32)}`, repo: o.repo ?? 'r', category: 'secret', title: 'Secret',
+    severity: o.severity ?? 'high', confidence: 'medium', identity,
+    locations: o.locations ?? [{ path: 'a.ts', startLine: 1, ruleId: 'rule-a' }],
+    sources: o.sources ?? [{ tool: 'gitleaks' }], ...(o.ruleId && { ruleId: o.ruleId }),
+  });
+}
+const loc = (path: string, startLine: number | undefined, ruleId?: string, scope?: string) => ({ path, ...(startLine !== undefined && { startLine }), ...(ruleId && { ruleId }), ...(scope && { scope }) });
+
+describe('merge: secret identity', () => {
+  it('merges the same fingerprint, keeping every location, rule and source', () => {
+    const m = mergeFindings([
+      secret({ locations: [loc('a.ts', 10, 'rule-b')], sources: [{ tool: 'gitleaks', toolVersion: '8.21.0' }] }),
+      secret({ locations: [loc('b.ts', 3, 'rule-a')], sources: [{ tool: 'trivy' }] }),
+      secret({ locations: [loc('a.ts', 99, 'rule-b')], sources: [{ tool: 'gitleaks' }] }),
+    ]);
+    expect(m).toHaveLength(1);
+    expect(m[0]!.locations).toEqual([loc('a.ts', 10, 'rule-b'), loc('a.ts', 99, 'rule-b'), loc('b.ts', 3, 'rule-a')]);
+    expect(m[0]!.sources).toEqual([{ tool: 'gitleaks' }, { tool: 'gitleaks', toolVersion: '8.21.0' }, { tool: 'trivy' }]);
+    expect(m[0]!.identity).toEqual({ kind: 'content', fingerprint: `v1:${'a'.repeat(32)}`, keyId: '40c65248' });
+    expect(m[0]!.ruleId).toBe('rule-a'); // lexically smallest of the rules that matched
+  });
+
+  it('the same secret moving to another line keeps one finding and both locations', () => {
+    const m = mergeFindings([secret({ locations: [loc('a.ts', 10, 'r')] }), secret({ locations: [loc('a.ts', 14, 'r')] })]);
+    expect(m).toHaveLength(1);
+    expect(m[0]!.locations.map((l) => l.startLine)).toEqual([10, 14]);
+  });
+
+  it('different fingerprints sharing a key are never merged and get distinct stable ids', () => {
+    const a = secret({ fp: 'a', key: 'shared-key' });
+    const b = secret({ fp: 'b', key: 'shared-key' });
+    const ab = mergeFindings([a, b]);
+    expect(ab).toHaveLength(2);
+    expect(ab).toEqual(mergeFindings([b, a]));
+    expect(new Set(ab.map((f) => f.id)).size).toBe(2);
+    expect(ab.every((f) => f.id.startsWith('secret-x~'))).toBe(true);
+    expect(ab.map((f) => f.id)).toEqual([a, b].map((f) => `secret-x~${identityHash(f)}`).sort());
+    expect(mergeFindings(ab)).toEqual(ab);
+    expect(new Set(ab.map((f) => f.identity!.kind === 'content' && f.identity!.fingerprint)).size).toBe(2);
+  });
+
+  it('two different secrets at the same rule, path and line stay separate', () => {
+    const same = { key: 'shared-key', locations: [loc('a.ts', 5, 'generic-api-key')] };
+    expect(mergeFindings([secret({ fp: 'a', ...same }), secret({ fp: 'b', ...same })])).toHaveLength(2);
+  });
+
+  it('a key id difference keeps findings apart', () => {
+    expect(mergeFindings([secret({ key: 'k' }), secret({ key: 'k', keyId: '11111111' })])).toHaveLength(2);
+  });
+
+  it('content and location identities never merge, and location reasons stay separate', () => {
+    const content = secret({ key: 'k' });
+    const redacted = secret({ key: 'k', identity: { kind: 'location', reason: 'redacted' } });
+    const none = secret({ key: 'k', identity: { kind: 'location', reason: 'no-secret' } });
+    const m = mergeFindings([content, redacted, none]);
+    expect(m).toHaveLength(3);
+    expect(m).toEqual(mergeFindings([none, content, redacted]));
+    expect(new Set(m.map((f) => f.identity!.kind + ('reason' in f.identity! ? f.identity.reason : ''))).size).toBe(3);
+  });
+
+  it('identical location identities still merge (same rule, path and line)', () => {
+    const id = { kind: 'location', reason: 'redacted' };
+    const m = mergeFindings([
+      secret({ key: 'secret-loc|r|a.ts|5', identity: id, locations: [loc('a.ts', 5, 'r')] }),
+      secret({ key: 'secret-loc|r|a.ts|5', identity: id, locations: [loc('a.ts', 5, 'r')] }),
+    ]);
+    expect(m).toHaveLength(1);
+    expect(m[0]!.locations).toHaveLength(1);
+  });
+
+  it('a secret never merges with an SCA finding that has the same key', () => {
+    const m = mergeFindings([mk({ key: 'k' }), secret({ key: 'k' })]);
+    expect(m).toHaveLength(2);
+  });
+
+  it('does not share the identity object with its input', () => {
+    const input = secret();
+    const [out] = mergeFindings([input]);
+    expect(out!.identity).toEqual(input.identity);
+    expect(out!.identity).not.toBe(input.identity);
+  });
+
+  it('merging stays within a repository, and groupByKey groups the same secret across repositories', () => {
+    const merged = mergeFindings([secret({ repo: 'A' }), secret({ repo: 'B', locations: [loc('z.ts', 2, 'rule-a')] }), secret({ repo: 'A', locations: [loc('y.ts', 7, 'rule-a')] })]);
+    expect(merged.map((f) => f.repo)).toEqual(['A', 'B']);
+    const g = groupByKey(merged);
+    expect([...g.keys()]).toEqual([SECRET_KEY]);
+    expect(g.get(SECRET_KEY)!.map((f) => f.repo)).toEqual(['A', 'B']);
+  });
+
+  it('groupByKey keeps different secret identities that share a key apart', () => {
+    const g = groupByKey(mergeFindings([secret({ fp: 'a', key: 'k' }), secret({ fp: 'b', key: 'k' }), secret({ fp: 'a', key: 'k', repo: 'r2' })]));
+    expect([...g.keys()].every((k) => k.startsWith('k#identity:'))).toBe(true);
+    expect(g.size).toBe(2);
+    for (const members of g.values()) expect(new Set(members.map(identityHash)).size).toBe(1);
+  });
+});
+
+describe('merge: per-location rule ids', () => {
+  it('keeps locations that differ only by rule, and removes exact (path, line, scope, rule) duplicates', () => {
+    const m = mergeFindings([
+      secret({ locations: [loc('a.ts', 5, 'rule-b'), loc('a.ts', 5, 'rule-a'), loc('a.ts', 5, 'rule-a')] }),
+      secret({ locations: [loc('a.ts', 5, 'rule-a'), loc('a.ts', 5), loc('a.ts', 5, 'rule-a', 'dev')] }),
+    ]);
+    expect(m[0]!.locations).toEqual([
+      loc('a.ts', 5),
+      loc('a.ts', 5, 'rule-a'),
+      loc('a.ts', 5, 'rule-b'),
+      loc('a.ts', 5, 'rule-a', 'dev'),
+    ]);
+    expect(new Set(m[0]!.locations.map((l) => JSON.stringify(l))).size).toBe(m[0]!.locations.length);
+  });
+
+  it('the display rule is the smallest across finding-level and location rules', () => {
+    expect(mergeFindings([secret({ ruleId: 'rule-z', locations: [loc('a.ts', 1, 'rule-m')] }), secret({ locations: [loc('b.ts', 1, 'rule-c')] })])[0]!.ruleId).toBe('rule-c');
+    expect(mergeFindings([secret({ ruleId: 'rule-b', locations: [loc('a.ts', 1)] })])[0]!.ruleId).toBe('rule-b');
+  });
+
+  it('a location without a rule stays without one', () => {
+    expect(mergeFindings([secret({ locations: [loc('a.ts', 1)] })])[0]!.locations).toEqual([loc('a.ts', 1)]);
+  });
+});
+
+describe('secret merge determinism', () => {
+  const prng = (seed: number) => () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const shuffle = <T>(xs: T[], rnd: () => number): T[] => {
+    const out = [...xs];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [out[i], out[j]] = [out[j]!, out[i]!];
+    }
+    return out;
+  };
+
+  const sameSecret = [
+    secret({ locations: [loc('a.ts', 10, 'rule-b')], sources: [{ tool: 'gitleaks', toolVersion: '1' }], severity: 'medium' }),
+    secret({ locations: [loc('b.ts', 3, 'rule-a')], sources: [{ tool: 'gitleaks', toolVersion: '2' }], severity: 'high' }),
+    secret({ locations: [loc('a.ts', 10, 'rule-b')], sources: [{ tool: 'gitleaks', toolVersion: '1' }] }),
+    secret({ locations: [loc('c.ts', 1)], sources: [{ tool: 'other' }], ruleId: 'rule-0' }),
+    secret({ locations: [loc('a.ts', 10, 'rule-a')], sources: [{ tool: 'gitleaks' }] }),
+  ];
+
+  it('every permutation of one secret\'s findings merges to the same result', () => {
+    const expected = mergeFindings(sameSecret);
+    expect(expected).toHaveLength(1);
+    expect(expected[0]).toMatchObject({ severity: 'high', ruleId: 'rule-0' });
+    const all = permutations(sameSecret);
+    expect(all).toHaveLength(120);
+    for (const p of all) expect(mergeFindings(p)).toEqual(expected);
+  });
+
+  const rnd0 = prng(99);
+  const pick = <T>(xs: T[]): T => xs[Math.floor(rnd0() * xs.length)]!;
+  const big = Array.from({ length: 60 }, (_, i) => {
+    const fp = pick(['a', 'b', 'c']);
+    const loose = pick([false, false, true]);
+    return secret({
+      repo: pick(['A', 'B']), fp, key: pick(['k1', `secret|v1:${fp.repeat(32)}`]),
+      ...(loose && { identity: { kind: 'location', reason: pick(['redacted', 'no-secret']) } }),
+      severity: pick(['high', 'medium', 'low']),
+      locations: [loc(`f${i % 6}.ts`, pick([1, 2, undefined]), pick(['rule-a', 'rule-b', undefined]))],
+      sources: [{ tool: pick(['gitleaks', 'other']), toolVersion: pick([undefined, '1']) }],
+    });
+  });
+
+  it('random input orders, idempotence and staged merging all agree', () => {
+    const expected = mergeFindings(big);
+    expect(expected.length).toBeGreaterThan(3);
+    const rnd = prng(21);
+    for (let i = 0; i < 40; i++) expect(mergeFindings(shuffle(big, rnd))).toEqual(expected);
+    expect(mergeFindings(expected)).toEqual(expected);
+    expect(mergeFindings(shuffle(expected, rnd))).toEqual(expected);
+    for (let i = 0; i < 25; i++) {
+      const s = shuffle(big, rnd);
+      const cut = Math.floor(rnd() * s.length);
+      expect(mergeFindings([...mergeFindings(s.slice(0, cut)), ...mergeFindings(s.slice(cut))])).toEqual(expected);
+    }
+    const order = expected.map((f) => `${f.repo}\u0000${f.key}`);
+    expect(order).toEqual([...order].sort());
+  });
+
+  it('identities are never lost and never cross-contaminated by merging', () => {
+    const merged = mergeFindings(big);
+    for (const f of merged) {
+      expect(f.identity).toBeDefined();
+      const members = big.filter((b) => b.repo === f.repo && b.key === f.key && identityOf(b) === identityOf(f));
+      expect(members.length).toBeGreaterThan(0);
+      for (const m of members) expect(m.identity).toEqual(f.identity);
+    }
+    expect(merged.reduce((n, f) => n + f.sources.length, 0)).toBeGreaterThan(0);
+  });
 });

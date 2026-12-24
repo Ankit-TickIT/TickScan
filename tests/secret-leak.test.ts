@@ -7,6 +7,7 @@ import { gitleaksToFindings } from '../src/adapters/gitleaks.js';
 import { osvToFindings } from '../src/adapters/osv.js';
 import { mergeFindings } from '../src/core/dedup.js';
 import { runCli } from './helpers/run-cli.js';
+import { testKeyProvider } from './helpers/keys.js';
 
 const CANARY = 'CANARY_';
 const canaryRows = JSON.parse(
@@ -24,14 +25,14 @@ function errorText(fn: () => unknown): string {
 }
 
 describe('secret canaries: adapter and merge output', () => {
-  const findings = gitleaksToFindings(canaryRows, 'repo-a');
+  const findings = gitleaksToFindings(canaryRows, 'repo-a', undefined, testKeyProvider());
   it('produces findings but no canary text', () => {
     expect(findings.length).toBe(2);
     expect(JSON.stringify(findings)).not.toContain(CANARY);
     expect(inspect(findings, { depth: null })).not.toContain(CANARY);
   });
   it('merged findings carry no canary text', () => {
-    const merged = mergeFindings([...findings, ...gitleaksToFindings(canaryRows, 'repo-a')]);
+    const merged = mergeFindings([...findings, ...gitleaksToFindings(canaryRows, 'repo-a', undefined, testKeyProvider())]);
     expect(merged.length).toBe(2);
     expect(JSON.stringify(merged)).not.toContain(CANARY);
   });

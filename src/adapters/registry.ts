@@ -1,16 +1,29 @@
+import type { KeyProvider } from '../core/fingerprint.js';
 import type { Finding } from '../core/schema.js';
 import type { ToolId } from '../core/ingest.js';
 import { gitleaksToFindings } from './gitleaks.js';
 import { osvToFindings } from './osv.js';
+import { opengrepToFindings } from './opengrep.js';
+
+// Per-run services handed to adapters. Adapters take what they need from it; nothing is global.
+export interface ParseContext {
+  keyProvider: KeyProvider; // lazy: resolves the fingerprint key only when a usable secret is found
+}
 
 // Explicit list of supported scanners. Add a scanner by adding one entry here.
 export interface ScannerSource {
   tool: ToolId; // same id the adapter writes to Finding.sources[].tool
-  filePrefix: string; // input files are <filePrefix>-<repo>.json
-  parse: (raw: unknown, repo: string) => Finding[];
+  filePrefix: string; // input files are <filePrefix>-<repo>.<ext>
+  ext?: 'sarif'; // default is json
+  parse: (raw: unknown, repo: string, ctx: ParseContext) => Finding[];
 }
 
 export const SCANNERS: Record<ToolId, ScannerSource> = {
   'osv-scanner': { tool: 'osv-scanner', filePrefix: 'osv', parse: (raw, repo) => osvToFindings(raw, repo) },
-  gitleaks: { tool: 'gitleaks', filePrefix: 'gitleaks', parse: (raw, repo) => gitleaksToFindings(raw, repo) },
+  gitleaks: {
+    tool: 'gitleaks',
+    filePrefix: 'gitleaks',
+    parse: (raw, repo, ctx) => gitleaksToFindings(raw, repo, undefined, ctx.keyProvider),
+  },
+  opengrep: { tool: 'opengrep', filePrefix: 'opengrep', ext: 'sarif', parse: (raw, repo) => opengrepToFindings(raw, repo) },
 };
