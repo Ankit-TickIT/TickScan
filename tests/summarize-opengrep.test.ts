@@ -135,3 +135,50 @@ describe('command-aware repository discovery', () => {
     expect(sastRow(r.stdout, 'backend').raw).toBe('missing');
   });
 });
+
+describe('security info column', () => {
+  const rule = (id: string, level: string, tags: string[]) => ({
+    id,
+    defaultConfiguration: { level },
+    properties: { precision: 'high', tags },
+  });
+  const result = (ruleId: string, line: number) => ({
+    ruleId,
+    fingerprints: {},
+    locations: [{ physicalLocation: { artifactLocation: { uri: '/src/a.ts' }, region: { startLine: line, snippet: { text: `s${line}` } } } }],
+  });
+
+  it('counts a security finding with level none in info, and totals add up', () => {
+    const sarifDoc = {
+      runs: [
+        {
+          tool: {
+            driver: {
+              rules: [
+                rule('rules.js.security.hi', 'error', ['CWE-89']),
+                rule('rules.js.security.none', 'none', ['CWE-20']),
+                rule('rules.js.best-practice.q', 'warning', []),
+              ],
+            },
+          },
+          results: [result('rules.js.security.hi', 1), result('rules.js.security.none', 2), result('rules.js.best-practice.q', 3)],
+        },
+      ],
+    };
+    const r = runCli(['summarize', makeDir({ ...base(['a']), 'opengrep-a.sarif': JSON.stringify(sarifDoc) })]);
+    expect(r.status).toBe(0);
+    const row = sastRow(r.stdout, 'a');
+    expect(row.unique).toBe('2');
+    expect(row.info).toBe('1');
+    expect(row.high).toBe('1');
+    expect(row['quality (info)']).toBe('1');
+    expect(['high', 'medium', 'low', 'unknown', 'info'].reduce((n, k) => n + Number(row[k]), 0)).toBe(Number(row.unique));
+  });
+
+  it('existing sample: info is 0 and totals still add up', () => {
+    const r = runCli(['summarize', makeDir({ ...base(['a']), 'opengrep-a.sarif': { fixture: 'opengrep-sample.sarif' } })]);
+    const row = sastRow(r.stdout, 'a');
+    expect(row.info).toBe('0');
+    expect(row.unique).toBe('3');
+  });
+});

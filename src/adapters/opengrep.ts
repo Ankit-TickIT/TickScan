@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Finding, type Severity } from '../core/schema.js';
-import { byCodeUnit, hash, toRelPath, uniq } from '../core/util.js';
+import { byCodeUnit, escapeKeyPart, hash, toRelPath, uniq } from '../core/util.js';
 
 // SARIF 2.1.0 as written by Opengrep. Only the fields we need; the rest is ignored.
 // Severity lives on the rule (defaultConfiguration.level), not on the result.
@@ -59,7 +59,15 @@ const PRECISION: Record<string, 'high' | 'medium' | 'low'> = {
 
 const normSnippet = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
-export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src'): Finding[] {
+// Counts of results that could not be turned into findings. Counts only, never content.
+export interface OpengrepStats {
+  noLocation: number;
+}
+
+// Only the first location of a result is used (a result is one finding at one place); extra
+// locations are intentionally ignored. Results with no location at all cannot be represented:
+// they are skipped and counted in `stats.noLocation` so the caller can warn.
+export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src', stats?: OpengrepStats): Finding[] {
   const parsed = Sarif.parse(raw);
   const out: Finding[] = [];
   for (const run of parsed.runs) {
@@ -70,6 +78,7 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
     const rows = run.results
       .flatMap((res) => {
         const loc = res.locations[0]?.physicalLocation;
+        if (!loc && stats) stats.noLocation++;
         return loc ? [{ res, loc }] : [];
       })
       .map(({ res, loc }) => ({
@@ -77,8 +86,20 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
         path: toRelPath(loc.artifactLocation.uri.replace(/^file:\/\//, ''), mountRoot),
         line: loc.region.startLine,
         snippet: loc.region.snippet?.text,
+        rawId: res.fingerprints?.['matchBasedId/v1'] ?? '',
       }))
-      .sort((a, b) => byCodeUnit(a.path, b.path) || a.line - b.line);
+      // Total order so that occurrence suffixes do not depend on SARIF result order. rawId is only a
+      // tie-breaker and is never part of the key. Findings equal on every field here are
+      // indistinguishable in the report, so their relative order cannot matter either.
+      .sort(
+        (a, b) =>
+          byCodeUnit(a.path, b.path) ||
+          a.line - b.line ||
+          byCodeUnit(a.res.ruleId, b.res.ruleId) ||
+          byCodeUnit(a.rawId, b.rawId) ||
+          byCodeUnit(normSnippet(a.snippet ?? ''), normSnippet(b.snippet ?? '')) ||
+          byCodeUnit(a.res.level ?? '', b.res.level ?? ''),
+      );
 
     for (const { res, path, line, snippet } of rows) {
       const rule = rules.get(res.ruleId);
@@ -94,7 +115,7 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
       // (`line:<n>`) so that ingestion can count and warn about these findings.
       const normalised = snippet ? normSnippet(snippet) : '';
       const snip = normalised ? hash(normalised, 10) : `line:${line}`;
-      const group = `${ruleId}|${path}|${snip}`;
+      const group = [ruleId, path, snip].map(escapeKeyPart).join('|');
       const n = seen.get(group) ?? 0;
       seen.set(group, n + 1);
       const key = `sast|${group}|${n}`;

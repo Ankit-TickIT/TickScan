@@ -151,6 +151,7 @@ function printStaticAnalysis(report: IngestReport, repos: string[], merged: Find
         medium: row(() => count('medium')),
         low: row(() => count('low')),
         unknown: row(() => count('unknown')),
+        info: row(() => count('info')),
         'quality (info)': row(() => sast.length - sec.length),
       };
     }),

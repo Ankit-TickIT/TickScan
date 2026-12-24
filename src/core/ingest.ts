@@ -24,11 +24,13 @@ export type IngestProblem = 'DIR_NOT_FOUND' | 'DIR_UNREADABLE' | 'NO_INPUTS';
 // Warnings never affect the exit code. UNRECOGNISED_FILE only names a file (it is never opened).
 // LOCATION_IDENTITY carries counts only: how many secret findings of one input could not get a
 // content identity, split by reason. It never carries a value, a key or a fingerprint.
+// FINDINGS_SKIPPED is a count of scanner results dropped because they carried no location. Counts only.
 // LINE_IDENTITY is a count of SAST findings identified by line number because the scanner gave no snippet.
 export type IngestWarning =
   | { code: 'UNRECOGNISED_FILE'; file: string }
   | { code: 'LOCATION_IDENTITY'; tool: ToolId; repo: string; redacted: number; noSecret: number }
-  | { code: 'LINE_IDENTITY'; tool: ToolId; repo: string; count: number };
+  | { code: 'LINE_IDENTITY'; tool: ToolId; repo: string; count: number }
+  | { code: 'FINDINGS_SKIPPED'; tool: ToolId; repo: string; noLocation: number };
 
 export interface IngestResult {
   tool: ToolId;
@@ -37,6 +39,7 @@ export interface IngestResult {
   inputPath: string;
   toolVersion?: string; // scanner JSON rarely carries a version, so this is usually unknown
   findingCount?: number; // success only
+  skippedNoLocation?: number; // success only: results dropped for lack of a location
   // detail is built only from fixed codes, errno names, positions and schema paths.
   // Never put parser messages or scanner values in it.
   error?: { code: IngestErrorCode; detail?: string };
@@ -118,6 +121,14 @@ export function warningLines(warnings: readonly IngestWarning[], expectedPattern
     lines.push('      their identity changes when the code moves.');
     for (const w of lineIds.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${w.tool} ${safeText(w.repo, 60)}: ${w.count}`);
     const more = lineIds.length - MAX_WARNING_REPOS;
+    if (more > 0) lines.push(`      +${more} more input(s)`);
+  }
+  const skipped = warnings.filter((w): w is Extract<IngestWarning, { code: 'FINDINGS_SKIPPED' }> => w.code === 'FINDINGS_SKIPPED');
+  if (skipped.length > 0) {
+    const total = skipped.reduce((n, w) => n + w.noLocation, 0);
+    lines.push(`  - ${total} scanner result(s) were skipped because they had no location; they are not in any count:`);
+    for (const w of skipped.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${w.tool} ${safeText(w.repo, 60)}: ${w.noLocation}`);
+    const more = skipped.length - MAX_WARNING_REPOS;
     if (more > 0) lines.push(`      +${more} more input(s)`);
   }
   return lines;

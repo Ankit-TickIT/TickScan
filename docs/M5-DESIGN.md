@@ -85,7 +85,8 @@ high 7/4/0, medium 114/32/22, low 368/87/2, and confidence is `high` everywhere.
 ### How `summarize` shows Opengrep
 
 - New section "Static analysis (Opengrep)" after dependencies. Per repo: `raw`, `unique`, `high`, `medium`,
-  `low`, and `quality (info)`. Counts come from findings with `kind === 'security'`; quality findings are
+  `low`, `unknown`, `info` (security findings with severity info, e.g. SARIF level `none`), and `quality (info)`.
+  `unique = high + medium + low + unknown + info`. Counts come from findings with `kind === 'security'`; quality findings are
   shown only in their own `quality` column and are never added to severity columns, Fix-First or secret counts.
 - Status table gets an `opengrep` column. A repo whose report is missing or failed shows `missing`/`failed`,
   never `0`.

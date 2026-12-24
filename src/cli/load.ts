@@ -53,12 +53,18 @@ function locationIdentityWarning(r: IngestResult): IngestWarning | undefined {
   return redacted + noSecret === 0 ? undefined : { code: 'LOCATION_IDENTITY', tool: r.tool, repo: r.repo, redacted, noSecret };
 }
 
-const LINE_KEY = /^sast\|.*\|line:\d+\|\d+$/;
+// Key parts are escaped, so a raw '|' only ever separates parts.
+const LINE_KEY = /^sast\|[^|]*\|[^|]*\|line:\d+\|\d+$/;
 
 function lineIdentityWarning(r: IngestResult): IngestWarning | undefined {
   if (r.status !== 'success') return undefined;
   const count = r.findings.filter((f) => LINE_KEY.test(f.key)).length;
   return count === 0 ? undefined : { code: 'LINE_IDENTITY', tool: r.tool, repo: r.repo, count };
+}
+
+function skippedWarning(r: IngestResult): IngestWarning | undefined {
+  if (r.status !== 'success' || !r.skippedNoLocation) return undefined;
+  return { code: 'FINDINGS_SKIPPED', tool: r.tool, repo: r.repo, noLocation: r.skippedNoLocation };
 }
 
 function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
@@ -87,8 +93,15 @@ function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: Parse
   }
 
   try {
-    const findings = scanner.parse(raw, repo, ctx);
-    return { ...base, status: 'success', findingCount: findings.length, findings };
+    const stats = { noLocation: 0 };
+    const findings = scanner.parse(raw, repo, { ...ctx, stats });
+    return {
+      ...base,
+      status: 'success',
+      findingCount: findings.length,
+      findings,
+      ...(stats.noLocation > 0 && { skippedNoLocation: stats.noLocation }),
+    };
   } catch (e) {
     if (e instanceof FingerprintError) {
       // A usable secret was found but identity cannot be derived. Fail the whole input rather than
@@ -182,6 +195,8 @@ export function loadScans(
   for (const r of results) {
     const w = locationIdentityWarning(r) ?? lineIdentityWarning(r);
     if (w) warnings.push(w);
+    const sk = skippedWarning(r);
+    if (sk) warnings.push(sk);
   }
   return { dir, repos, results, warnings };
 }
