@@ -61,10 +61,18 @@ function distinctLocations(list: Finding[]): Location[] {
 function distinctSources(list: Finding[]): Source[] {
   const seen = new Map<string, Source>();
   for (const s of list.flatMap((f) => f.sources)) {
-    const k = JSON.stringify([s.tool, s.toolVersion ?? null]);
-    if (!seen.has(k)) seen.set(k, { tool: s.tool, ...(s.toolVersion !== undefined && { toolVersion: s.toolVersion }) });
+    const k = JSON.stringify([s.tool, s.toolVersion ?? null, s.rawId ?? null]);
+    if (!seen.has(k)) {
+      seen.set(k, {
+        tool: s.tool,
+        ...(s.toolVersion !== undefined && { toolVersion: s.toolVersion }),
+        ...(s.rawId !== undefined && { rawId: s.rawId }),
+      });
+    }
   }
-  return [...seen.values()].sort((a, b) => byCodeUnit(a.tool, b.tool) || optionalCompare(a.toolVersion, b.toolVersion));
+  return [...seen.values()].sort(
+    (a, b) => byCodeUnit(a.tool, b.tool) || optionalCompare(a.toolVersion, b.toolVersion) || optionalCompare(a.rawId, b.rawId),
+  );
 }
 
 // Merge findings that are known to share repo, key and identity. Every rule is a min, max or
@@ -98,6 +106,10 @@ function mergeGroup(list: Finding[], collidedWith: string | undefined): Finding 
   if (scores.length > 0) merged.score = Math.max(...scores);
   if (confidences.length > 0) merged.confidence = confidences.reduce((a, b) => (CONFIDENCE_RANK[b] > CONFIDENCE_RANK[a] ? b : a));
   if (ruleIds[0] !== undefined) merged.ruleId = ruleIds[0];
+  const cwe = uniq(list.flatMap((f) => f.cwe ?? [])).sort(byCodeUnit);
+  if (list.some((f) => f.cwe !== undefined)) merged.cwe = cwe;
+  const kinds = list.map((f) => f.kind).filter((k): k is NonNullable<Finding['kind']> => k !== undefined);
+  if (kinds.length > 0) merged.kind = kinds.includes('security') ? 'security' : 'quality';
   // Members of a group share one identity (it is part of the partition), so the first is representative.
   if (first.identity) merged.identity = structuredClone(first.identity);
   if (first.pkg) {

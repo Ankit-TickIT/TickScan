@@ -53,6 +53,14 @@ function locationIdentityWarning(r: IngestResult): IngestWarning | undefined {
   return redacted + noSecret === 0 ? undefined : { code: 'LOCATION_IDENTITY', tool: r.tool, repo: r.repo, redacted, noSecret };
 }
 
+const LINE_KEY = /^sast\|.*\|line:\d+\|\d+$/;
+
+function lineIdentityWarning(r: IngestResult): IngestWarning | undefined {
+  if (r.status !== 'success') return undefined;
+  const count = r.findings.filter((f) => LINE_KEY.test(f.key)).length;
+  return count === 0 ? undefined : { code: 'LINE_IDENTITY', tool: r.tool, repo: r.repo, count };
+}
+
 function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
   const inputPath = join(dir, `${scanner.filePrefix}-${repo}.${scanner.ext ?? 'json'}`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
@@ -162,7 +170,7 @@ export function loadScans(
   }
   results.push(...rejected);
   for (const r of results) {
-    const w = locationIdentityWarning(r);
+    const w = locationIdentityWarning(r) ?? lineIdentityWarning(r);
     if (w) warnings.push(w);
   }
   return { dir, repos, results, warnings };

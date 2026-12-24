@@ -24,9 +24,11 @@ export type IngestProblem = 'DIR_NOT_FOUND' | 'DIR_UNREADABLE' | 'NO_INPUTS';
 // Warnings never affect the exit code. UNRECOGNISED_FILE only names a file (it is never opened).
 // LOCATION_IDENTITY carries counts only: how many secret findings of one input could not get a
 // content identity, split by reason. It never carries a value, a key or a fingerprint.
+// LINE_IDENTITY is a count of SAST findings identified by line number because the scanner gave no snippet.
 export type IngestWarning =
   | { code: 'UNRECOGNISED_FILE'; file: string }
-  | { code: 'LOCATION_IDENTITY'; tool: ToolId; repo: string; redacted: number; noSecret: number };
+  | { code: 'LOCATION_IDENTITY'; tool: ToolId; repo: string; redacted: number; noSecret: number }
+  | { code: 'LINE_IDENTITY'; tool: ToolId; repo: string; count: number };
 
 export interface IngestResult {
   tool: ToolId;
@@ -109,6 +111,15 @@ export function warningLines(warnings: readonly IngestWarning[], expectedPattern
   if (more > 0) lines.push(`  - +${more} more`);
   if (files.length > 0) lines.push(`  Expected file names: ${expectedPatterns.join(', ')}`);
   lines.push(...locationIdentityLines(identities));
+  const lineIds = warnings.filter((w): w is Extract<IngestWarning, { code: 'LINE_IDENTITY' }> => w.code === 'LINE_IDENTITY');
+  if (lineIds.length > 0) {
+    const total = lineIds.reduce((n, w) => n + w.count, 0);
+    lines.push(`  - ${total} static-analysis finding(s) are identified by line number because the scanner gave no snippet;`);
+    lines.push('      their identity changes when the code moves.');
+    for (const w of lineIds.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${w.tool} ${safeText(w.repo, 60)}: ${w.count}`);
+    const more = lineIds.length - MAX_WARNING_REPOS;
+    if (more > 0) lines.push(`      +${more} more input(s)`);
+  }
   return lines;
 }
 

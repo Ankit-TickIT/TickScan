@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Finding, type Severity } from '../core/schema.js';
-import { hash, toRelPath, uniq } from '../core/util.js';
+import { byCodeUnit, hash, toRelPath, uniq } from '../core/util.js';
 
 // SARIF 2.1.0 as written by Opengrep. Only the fields we need; the rest is ignored.
 // Severity lives on the rule (defaultConfiguration.level), not on the result.
@@ -78,7 +78,7 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
         line: loc.region.startLine,
         snippet: loc.region.snippet?.text,
       }))
-      .sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+      .sort((a, b) => byCodeUnit(a.path, b.path) || a.line - b.line);
 
     for (const { res, path, line, snippet } of rows) {
       const rule = rules.get(res.ruleId);
@@ -90,7 +90,10 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
       const base = level ? (LEVEL[level] ?? 'unknown') : 'unknown';
 
       // Content hash, not line number, so the key survives code moving. The snippet itself is never stored.
-      const snip = hash(snippet ? normSnippet(snippet) : `line:${line}`, 10);
+      // Without a snippet the line number is the only identity left; it is visible in the key
+      // (`line:<n>`) so that ingestion can count and warn about these findings.
+      const normalised = snippet ? normSnippet(snippet) : '';
+      const snip = normalised ? hash(normalised, 10) : `line:${line}`;
       const group = `${ruleId}|${path}|${snip}`;
       const n = seen.get(group) ?? 0;
       seen.set(group, n + 1);
@@ -103,7 +106,7 @@ export function opengrepToFindings(raw: unknown, repo: string, mountRoot = '/src
           repo,
           category: 'sast',
           title: rule?.shortDescription?.text ?? ruleId.split('.').pop() ?? ruleId,
-          severity: isSecurity ? base : base === 'unknown' ? 'unknown' : 'info',
+          severity: isSecurity ? base : 'info',
           confidence: PRECISION[rule?.properties?.precision ?? ''],
           locations: [{ path, startLine: line }],
           ruleId,
