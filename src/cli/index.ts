@@ -68,7 +68,7 @@ function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPar
     console.log('Results below cover only the inputs that were ingested. This is not a complete scan.');
     if (allowPartial) console.log('--allow-partial is set: the exit code is 0 although ingestion is incomplete.');
   }
-  const patterns = tools.map((t) => `${SCANNERS[t].filePrefix}-<repo>.json`);
+  const patterns = tools.map((t) => `${SCANNERS[t].filePrefix}-<repo>.${SCANNERS[t].ext ?? 'json'}`);
   for (const line of warningLines(report.warnings, patterns)) console.log(line);
   return s;
 }

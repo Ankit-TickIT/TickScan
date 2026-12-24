@@ -1,7 +1,7 @@
 import type { Finding } from './schema.js';
 import { sanitize } from './util.js';
 
-export const TOOL_IDS = ['osv-scanner', 'gitleaks'] as const;
+export const TOOL_IDS = ['osv-scanner', 'gitleaks', 'opengrep'] as const;
 export type ToolId = (typeof TOOL_IDS)[number];
 
 // Ingestion status is independent of how many findings were produced:
