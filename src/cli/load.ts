@@ -21,7 +21,7 @@ const MAX_ISSUES = 5;
 // The id group is deliberately permissive here; it is validated separately so that an
 // invalid id is reported instead of silently skipped.
 const INPUT_FILE = new RegExp(
-  `^(${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.*)\\.json$`,
+  `^(${Object.values(SCANNERS).map((s) => s.filePrefix).join('|')})-(.*)\\.(json|sarif)$`,
 );
 const SCANNER_LIKE = /\.(json|sarif)$/i;
 
@@ -54,7 +54,7 @@ function locationIdentityWarning(r: IngestResult): IngestWarning | undefined {
 }
 
 function ingestOne(dir: string, scanner: ScannerSource, repo: string, ctx: ParseContext): IngestResult {
-  const inputPath = join(dir, `${scanner.filePrefix}-${repo}.json`);
+  const inputPath = join(dir, `${scanner.filePrefix}-${repo}.${scanner.ext ?? 'json'}`);
   const base = { tool: scanner.tool, repo, inputPath, findings: [] };
 
   let text: string;
@@ -128,7 +128,8 @@ export function loadScans(
   const warnings: IngestWarning[] = [];
   for (const name of names) {
     const m = INPUT_FILE.exec(name);
-    if (!m) {
+    const scanner = m ? Object.values(SCANNERS).find((s) => s.filePrefix === m[1]) : undefined;
+    if (!m || !scanner || m[3] !== (scanner.ext ?? 'json')) {
       if (SCANNER_LIKE.test(name)) warnings.push({ code: 'UNRECOGNISED_FILE', file: name });
       continue;
     }
@@ -138,8 +139,7 @@ export function loadScans(
       continue;
     }
     // Files of scanners this command does not expect are ignored, like any other command-irrelevant input.
-    const scanner = Object.values(SCANNERS).find((s) => s.filePrefix === m[1]);
-    if (scanner && tools.includes(scanner.tool)) {
+    if (tools.includes(scanner.tool)) {
       rejected.push({
         tool: scanner.tool,
         repo: displayInvalidRepoId(id),

@@ -104,15 +104,18 @@ describe('CLI Fix-First output', () => {
     return dir;
   }
 
-  it('prints repository-to-scope attribution, conflicts and unknown scopes, with unchanged sorting', () => {
+  it('prints repository-to-scope attribution, conflicts and unknown scopes, ranked by priority', () => {
     const r = runCli(['summarize', makeScans()]);
     expect(r.status).toBe(0);
     const out = r.stdout;
     expect(out).toContain('cpq-backend:prod, cpq-frontend:dev, cpq-mobile:prod (conflict: dev, prod)');
     expect(out).toContain("'cpq-mobile:unknown'"); // peerlib: unknown scope
-    // existing behaviour kept: rows sort by advisory count, so "multi" (2) precedes "lib" (1)
-    expect(out.indexOf("'multi'")).toBeGreaterThan(-1);
-    expect(out.indexOf("'multi'")).toBeLessThan(out.indexOf("'lib'"));
+    // same severity: prod before unknown scope, then more repositories first
+    // lib (3 repositories) > multi (1 repository) > peerlib (unknown scope)
+    const at = (name: string) => out.indexOf(`'${name}'`);
+    expect(at('lib')).toBeGreaterThan(-1);
+    expect(at('lib')).toBeLessThan(at('multi'));
+    expect(at('multi')).toBeLessThan(at('peerlib'));
     // the old combined list is gone
     expect(out).not.toMatch(/'prod, dev'|'dev, prod'/);
   });

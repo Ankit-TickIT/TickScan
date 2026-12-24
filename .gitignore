@@ -4,3 +4,4 @@ dist/
 .tickscan/raw/
 scans/
 *.sarif
+rules-src/

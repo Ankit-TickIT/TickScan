@@ -6,7 +6,7 @@ type Source = Finding['sources'][number];
 
 const CONFIDENCE_RANK = { low: 1, medium: 2, high: 3 } as const;
 // A positively established prod wins. unknown outranks optional and dev because it could be prod.
-const SCOPE_PRECEDENCE: Record<Scope, number> = { prod: 3, unknown: 2, optional: 1, dev: 0 };
+export const SCOPE_PRECEDENCE: Record<Scope, number> = { prod: 3, unknown: 2, optional: 1, dev: 0 };
 
 // What a finding is, as opposed to where it was seen: findings may only merge when this matches.
 // The key is expected to encode it already; this is the guard against a key collision.

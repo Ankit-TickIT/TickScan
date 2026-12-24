@@ -1,7 +1,50 @@
 import { locationScopes, reconcileScope } from '../core/dedup.js';
+import type { FixFirstItem, NoFixReason } from '../core/fixfirst.js';
 import { safeText } from '../core/ingest.js';
 import type { Finding, Scope } from '../core/schema.js';
 import { SEVERITY_RANK, byCodeUnit, sanitize, uniq } from '../core/util.js';
+
+export interface FixFirstRow {
+  '#': number;
+  package: string;
+  current: string;
+  target: string;
+  severity: string;
+  findings: number;
+  'repositories (scope)': string;
+  action: string;
+}
+
+const NO_FIX_TEXT: Record<NoFixReason, string> = {
+  'no-fix-data': 'No compatible fix identified (no fixed version listed)',
+  'newer-line-only': 'No compatible fix identified (fixed only in a newer line',
+  'no-applicable-fix': 'No compatible fix identified (no newer stable fix in this line)',
+  'unparseable-version': 'No compatible fix identified (installed version is not valid semver)',
+  'unsupported-ecosystem': 'No compatible fix identified (version ordering unsupported for this ecosystem)',
+};
+
+// What the developer should do, in words. A target is only ever a version taken from advisory data.
+export function fixFirstAction(item: FixFirstItem): string {
+  if (item.kind === 'upgrade') return `Upgrade to ${safeText(item.target ?? '', 60)} (${item.change === 'patch' ? 'patch' : 'minor'})`;
+  const base = NO_FIX_TEXT[item.reason ?? 'no-fix-data'];
+  if (item.reason !== 'newer-line-only') return base;
+  // A fix in another line is information only; the wording keeps it from reading as a recommendation.
+  return `${base}${item.newerLine === undefined ? '' : `, from ${safeText(item.newerLine, 60)}`}; review manually)`;
+}
+
+// One row per remediation item, in the order given (already ranked). `start` numbers the rows.
+export function fixFirstRows(items: readonly FixFirstItem[], start = 1): FixFirstRow[] {
+  return items.map((item, i) => ({
+    '#': start + i,
+    package: item.ecosystem === 'npm' ? safeText(item.name, 80) : `${safeText(item.name, 80)} [${safeText(item.ecosystem, 20)}]`,
+    current: safeText(item.current, 60),
+    target: item.target === undefined ? '-' : safeText(item.target, 60),
+    severity: item.severity,
+    findings: item.findings.length,
+    'repositories (scope)': formatScopeAttribution(item.findings),
+    action: fixFirstAction(item),
+  }));
+}
 
 export interface SecretRow {
   repo: string;

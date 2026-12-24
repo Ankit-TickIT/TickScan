@@ -47,9 +47,11 @@ export const Finding = z.object({
     .object({ ecosystem: z.string(), name: z.string(), version: z.string(), scope: Scope })
     .optional(),
   advisoryIds: z.array(z.string()).default([]),
+  cwe: z.array(z.string()).optional(),
+  kind: z.enum(['security', 'quality']).optional(),
   ruleId: z.string().optional(), // display rule; when several rules matched, the lexically smallest
   identity: Identity.optional(),
   fixedIn: z.array(z.string()).default([]),
-  sources: z.array(z.object({ tool: z.string(), toolVersion: z.string().optional() })).min(1),
+  sources: z.array(z.object({ tool: z.string(), toolVersion: z.string().optional(), rawId: z.string().optional() })).min(1),
 });
 export type Finding = z.infer<typeof Finding>;
