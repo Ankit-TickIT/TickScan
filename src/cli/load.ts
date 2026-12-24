@@ -132,6 +132,7 @@ export function loadScans(
   }
 
   const validRepos = new Set<string>();
+  const seenTools = new Set<ToolId>();
   const rejected: IngestResult[] = [];
   const warnings: IngestWarning[] = [];
   for (const name of names) {
@@ -141,6 +142,7 @@ export function loadScans(
       if (SCANNER_LIKE.test(name)) warnings.push({ code: 'UNRECOGNISED_FILE', file: name });
       continue;
     }
+    seenTools.add(scanner.tool);
     const id = m[2] ?? '';
     if (isValidRepoId(id)) {
       validRepos.add(id);
@@ -166,7 +168,13 @@ export function loadScans(
 
   const results: IngestResult[] = [];
   for (const repo of repos) {
-    for (const tool of tools) results.push(ingestOne(dir, SCANNERS[tool], repo, ctx));
+    for (const tool of tools) {
+      const scanner = SCANNERS[tool];
+      if (scanner.optional && !seenTools.has(tool)) {
+        const inputPath = join(dir, `${scanner.filePrefix}-${repo}.${scanner.ext ?? 'json'}`);
+        results.push({ tool, repo, inputPath, status: 'not_run', findings: [] });
+      } else results.push(ingestOne(dir, scanner, repo, ctx));
+    }
   }
   results.push(...rejected);
   for (const r of results) {

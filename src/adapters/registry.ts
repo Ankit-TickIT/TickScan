@@ -15,6 +15,9 @@ export interface ScannerSource {
   tool: ToolId; // same id the adapter writes to Finding.sources[].tool
   filePrefix: string; // input files are <filePrefix>-<repo>.<ext>
   ext?: 'sarif'; // default is json
+  // Optional scanners report `not_run` (not `missing`) for every repo when no input file for them exists at all.
+  // If some repos have a file and others do not, the gaps are `missing` as usual.
+  optional?: boolean;
   parse: (raw: unknown, repo: string, ctx: ParseContext) => Finding[];
 }
 
@@ -25,5 +28,5 @@ export const SCANNERS: Record<ToolId, ScannerSource> = {
     filePrefix: 'gitleaks',
     parse: (raw, repo, ctx) => gitleaksToFindings(raw, repo, undefined, ctx.keyProvider),
   },
-  opengrep: { tool: 'opengrep', filePrefix: 'opengrep', ext: 'sarif', parse: (raw, repo) => opengrepToFindings(raw, repo) },
+  opengrep: { tool: 'opengrep', filePrefix: 'opengrep', ext: 'sarif', optional: true, parse: (raw, repo) => opengrepToFindings(raw, repo) },
 };

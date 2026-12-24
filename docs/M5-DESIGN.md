@@ -89,7 +89,7 @@ high 7/4/0, medium 114/32/22, low 368/87/2, and confidence is `high` everywhere.
   shown only in their own `quality` column and are never added to severity columns, Fix-First or secret counts.
 - Status table gets an `opengrep` column. A repo whose report is missing or failed shows `missing`/`failed`,
   never `0`.
-- **Missing-report rule (OPEN, recommended below).** Adding `opengrep` to `SUMMARIZE_TOOLS` naively would make
+- **Missing-report rule (approved, D2; implemented).** Adding `opengrep` to `SUMMARIZE_TOOLS` naively would make
   every directory without `opengrep-*.sarif` exit 2, which breaks existing CLI and ingest tests (they build
   directories with OSV and Gitleaks only). Recommended:
   - **No Opengrep file for any repo**: status `not_run` for each repo (complete, exit unaffected), with the
@@ -326,7 +326,12 @@ without editing existing cases. The SARIF fixture needs the `.gitignore` excepti
 1. **M5a gaps** (own commit, done): G1 merge carry-through, G2, G4, G3 warning, leak and edge tests.
    G3 was implemented by writing `line:<n>` into the key when the snippet is missing or blank, so
    `load.ts` can count those findings and print a `LINE_IDENTITY` warning without any new plumbing.
-2. **M5a summarize**: `opengrep` in `summarize` with the `not_run`/missing rule; SAST section.
+2. **M5a summarize** (own commit, done): `opengrep` in `summarize` with the `not_run`/missing rule; SAST
+   section. Implemented with a registry flag `optional` (load.ts reports `not_run` when no input file of
+   that tool exists for any repo). The stderr summary no longer lists `not_run`, because it does not make
+   ingestion incomplete (existing tests assert the exact stderr text). The SAST table columns are
+   `raw, unique, high, medium, low, unknown, quality (info)`; `unknown` was added so a security finding
+   without a level is never hidden.
 3. **Plumbing**: `ParseContext.warn`, new warning codes, `reservedRepoPrefixes`, `TOOL_IDS` + registry.
 4. **Trivy adapter** + tests + synthetic fixture.
 5. **Merge changes**: location scope collapse, `sources[].severity`, `mergeByAlias`, OSV aliases.

@@ -14,6 +14,7 @@ import {
   type ToolId,
 } from '../core/ingest.js';
 import { SCANNERS } from '../adapters/registry.js';
+import type { Finding } from '../core/schema.js';
 import { fixFirstRows, secretRows } from './format.js';
 import { loadScans } from './load.js';
 import { guardStdioErrors } from './stdio.js';
@@ -23,7 +24,7 @@ const USAGE =
   'Usage: tickscan <summarize|secrets> [scansDir] [--allow-partial]\n' +
   '       tickscan report --fix-first [scansDir] [--allow-partial]\n' +
   '       tickscan keygen [--out <file>]';
-const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks'];
+const SUMMARIZE_TOOLS: readonly ToolId[] = ['osv-scanner', 'gitleaks', 'opengrep'];
 const SECRETS_TOOLS: readonly ToolId[] = ['gitleaks'];
 const REPORT_TOOLS: readonly ToolId[] = ['osv-scanner'];
 
@@ -31,6 +32,11 @@ const result = (report: IngestReport, tool: ToolId, repo: string) =>
   report.results.find((r) => r.tool === tool && r.repo === repo);
 const inputsOf = (report: IngestReport, tool: ToolId) => report.results.filter((r) => r.tool === tool);
 const okOf = (report: IngestReport, tool: ToolId) => inputsOf(report, tool).filter((r) => r.status === 'success');
+// A count for one repo and tool, or the reason there is no number (never a misleading 0).
+function rowForTool(report: IngestReport, repo: string, tool: ToolId, count: () => number) {
+  const r = result(report, tool, repo);
+  return !r ? 'n/a' : r.status === 'success' ? count() : notIngestedLabel(r);
+}
 // Valid repos first, then inputs rejected for an invalid repo id (shown under their sanitised id).
 const tableRepos = (report: IngestReport) => [
   ...report.repos,
@@ -75,11 +81,8 @@ function printIngestion(report: IngestReport, tools: readonly ToolId[], allowPar
 
 function stderrSummary(s: IngestSummary, report: IngestReport, code: number): void {
   if (s.complete) return;
-  const parts = [
-    s.missing && `${s.missing} missing`,
-    s.failed && `${s.failed} failed`,
-    s.not_run && `${s.not_run} not run`,
-  ].filter(Boolean);
+  // not_run (an optional scanner with no input at all) does not make the ingestion incomplete, so it is not listed here.
+  const parts = [s.missing && `${s.missing} missing`, s.failed && `${s.failed} failed`].filter(Boolean);
   const detail = problemMessage(report) ?? parts.join(', ');
   const head = s.usable ? 'incomplete ingestion' : 'no scanner results ingested';
   console.error(`tickscan: ${head}: ${detail} (exit ${code})`);
@@ -122,13 +125,42 @@ function printFixFirst(
   );
 }
 
+// Static analysis (SAST). Only security findings count in the severity columns; quality findings
+// (severity info) have their own column and never reach dependency, Fix-First or secret numbers.
+function printStaticAnalysis(report: IngestReport, repos: string[], merged: Finding[], raw: Finding[]): void {
+  const inputs = inputsOf(report, 'opengrep').length;
+  const ok = okOf(report, 'opengrep').length;
+  if (inputs === 0) return;
+  if (ok === 0) {
+    console.log('\nStatic analysis: no Opengrep results were ingested. This is not a clean result.');
+    return;
+  }
+  const isSecurity = (f: Finding) => f.category === 'sast' && f.kind !== 'quality';
+  console.log(`\nStatic analysis (Opengrep, ${ok} of ${inputs} inputs ingested)`);
+  console.table(
+    repos.map((r) => {
+      const sast = merged.filter((f) => f.repo === r && f.category === 'sast');
+      const sec = sast.filter(isSecurity);
+      const count = (s: string) => sec.filter((f) => f.severity === s).length;
+      const row = (n: () => number) => rowForTool(report, r, 'opengrep', n);
+      return {
+        repo: safeText(r),
+        raw: row(() => raw.filter((f) => f.repo === r && isSecurity(f)).length),
+        unique: row(() => sec.length),
+        high: row(() => count('high')),
+        medium: row(() => count('medium')),
+        low: row(() => count('low')),
+        unknown: row(() => count('unknown')),
+        'quality (info)': row(() => sast.length - sec.length),
+      };
+    }),
+  );
+}
+
 function summarize(report: IngestReport) {
   const raw = report.results.flatMap((r) => r.findings);
   const repos = tableRepos(report);
-  const rowFor = (repo: string, tool: ToolId, count: () => number) => {
-    const r = result(report, tool, repo);
-    return !r ? 'n/a' : r.status === 'success' ? count() : notIngestedLabel(r);
-  };
+  const rowFor = (repo: string, tool: ToolId, count: () => number) => rowForTool(report, repo, tool, count);
   const merged = mergeFindings(raw);
   const sca = merged.filter((f) => f.category === 'sca');
   const rawSca = raw.filter((f) => f.category === 'sca');
@@ -164,6 +196,8 @@ function summarize(report: IngestReport) {
 
   // Fix-first: the top remediation actions. The full list is `tickscan report --fix-first`.
   if (depOk > 0) printFixFirst(buildFixFirst(sca), { depOk, depInputs, upgradeLimit: 10, unresolvedLimit: 5 });
+
+  printStaticAnalysis(report, repos, merged, raw);
 
   const glInputs = inputsOf(report, 'gitleaks').length;
   const glOk = okOf(report, 'gitleaks').length;
