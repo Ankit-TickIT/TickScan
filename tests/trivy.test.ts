@@ -141,6 +141,18 @@ describe('trivy adapter', () => {
     }
   });
 
+  it.each([['PkgName', ''], ['PkgName', '   '], ['PkgName', '\t\n'], ['InstalledVersion', ''], ['InstalledVersion', '  ']])(
+    'rejects %s = %j',
+    (field, value) => {
+      expect(() => parse(report([vuln({ [field]: value })]))).toThrow(ZodError);
+    },
+  );
+
+  it('trims surrounding whitespace from the package name and version', () => {
+    const [f] = parse(report([vuln({ PkgName: ' left-pad ', InstalledVersion: ' 1.0.0 ' })]));
+    expect(f!.pkg).toMatchObject({ name: 'left-pad', version: '1.0.0' });
+  });
+
   it('fails on an empty or blank vulnerability id, and on a wrong top-level shape', () => {
     expect(() => parse(report([vuln({ VulnerabilityID: '  ' })]))).toThrow(ZodError);
     expect(() => parse([])).toThrow(ZodError);
@@ -186,6 +198,21 @@ describe('alias merge: OSV + Trivy', () => {
     expect(merged).toHaveLength(1);
     expect(merged[0]!.key).toBe(o()[0]!.key);
     expect(merged[0]!.id).toBe(o()[0]!.id);
+  });
+
+  it('merges exactly once: duplicate Trivy entries and one OSV finding become a single finding', () => {
+    const merged = mergeFindings([...t(), ...o(), ...t()]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.sources.map((s) => s.tool)).toEqual(['osv-scanner', 'trivy']);
+    expect(mergeByAlias([...t(), ...o(), ...t()]).ambiguous).toBe(0);
+  });
+
+  it('keeps different advisories of the same package and version separate', () => {
+    const other = t({ VulnerabilityID: 'CVE-2099-7', VendorIDs: ['GHSA-yyyy-yyyy-yyyy'] });
+    const merged = mergeFindings([...o(), ...t(), ...other]);
+    expect(merged).toHaveLength(2);
+    expect(merged.map((f) => f.key.split('|')[4]).sort()).toEqual(['GHSA-aaaa-aaaa-aaaa', 'GHSA-yyyy-yyyy-yyyy']);
+    expect(mergeByAlias([...o(), ...t(), ...other]).ambiguous).toBe(0);
   });
 
   it('does not merge without a shared advisory id', () => {

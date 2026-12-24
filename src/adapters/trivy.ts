@@ -22,8 +22,8 @@ const Report = z.object({
 const Vulnerability = z.object({
   VulnerabilityID: z.string().trim().min(1),
   VendorIDs: z.array(z.string()).nullish(),
-  PkgName: z.string().min(1),
-  InstalledVersion: z.string().min(1),
+  PkgName: z.string().trim().min(1),
+  InstalledVersion: z.string().trim().min(1),
   FixedVersion: z.string().nullish(),
   Severity: z.string().nullish(),
   Title: z.string().nullish(),
