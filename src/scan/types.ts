@@ -80,6 +80,7 @@ export interface ProjectInputs {
   manifests: string[]; // repo-relative POSIX paths
   isGitRepo: boolean;
   sourceDirs: string[];
+  truncated?: boolean; // the bounded manifest search hit its depth or entry limit
 }
 
 export interface ScanRunReport {

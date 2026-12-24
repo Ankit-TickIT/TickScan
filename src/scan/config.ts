@@ -19,11 +19,11 @@ const ENV_PREFIX: Record<ToolId, string> = {
 };
 
 // Starting points only; every field can be overridden. Image names are deliberately absent.
-const DEFAULTS: Record<ToolId, { runtime: ScannerRuntime; executable: string }> = {
-  'osv-scanner': { runtime: 'native', executable: 'osv-scanner' },
-  gitleaks: { runtime: 'native', executable: 'gitleaks' },
-  opengrep: { runtime: 'docker', executable: 'docker' },
-  trivy: { runtime: 'docker', executable: 'docker' },
+const DEFAULT_RUNTIME: Record<ToolId, ScannerRuntime> = {
+  'osv-scanner': 'native',
+  gitleaks: 'native',
+  opengrep: 'docker',
+  trivy: 'docker',
 };
 
 const NATIVE_EXECUTABLE: Record<ToolId, string> = {
@@ -56,7 +56,7 @@ export function resolveScannerConfig(tool: ToolId, env: NodeJS.ProcessEnv = proc
   if (runtimeRaw !== undefined && runtimeRaw !== 'native' && runtimeRaw !== 'docker') {
     throw new ScanConfigError(`${p}_RUNTIME`);
   }
-  const runtime = (runtimeRaw as ScannerRuntime | undefined) ?? DEFAULTS[tool].runtime;
+  const runtime = (runtimeRaw as ScannerRuntime | undefined) ?? DEFAULT_RUNTIME[tool];
 
   const timeoutRaw = text(env, `${p}_TIMEOUT_MS`);
   const maxRaw = text(env, `${p}_MAX_OUTPUT_BYTES`);
