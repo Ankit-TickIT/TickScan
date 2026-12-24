@@ -1,0 +1,34 @@
+{
+  "version": "2.1.0",
+  "runs": [{
+    "tool": { "driver": { "name": "Opengrep OSS", "semanticVersion": "2.1.0", "rules": [
+      { "id": "rules.javascript.sequelize.security.audit.sequelize-raw-query",
+        "shortDescription": { "text": "Raw SQL query" },
+        "defaultConfiguration": { "level": "warning" },
+        "properties": { "precision": "very-high", "tags": ["CWE-89: SQL Injection", "OWASP-A03:2021"] } },
+      { "id": "rules.javascript.lang.security.audit.unsafe-formatstring",
+        "shortDescription": { "text": "Unsafe format string" },
+        "defaultConfiguration": { "level": "note" },
+        "properties": { "precision": "medium", "tags": ["CWE-134: Format String"] } },
+      { "id": "rules.typescript.react.best-practice.react-props-spreading",
+        "shortDescription": { "text": "Props spreading" },
+        "defaultConfiguration": { "level": "warning" },
+        "properties": { "precision": "high", "tags": ["best-practice"] } }
+    ] } },
+    "results": [
+      { "ruleId": "rules.javascript.sequelize.security.audit.sequelize-raw-query",
+        "fingerprints": { "matchBasedId/v1": "aaaaaaaaaaaaaaaaaaaaaaaa" }, "properties": {},
+        "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "/src/src/db/query.ts", "uriBaseId": "%SRCROOT%" },
+          "region": { "startLine": 42, "endLine": 42, "snippet": { "text": "sequelize.query(`SELECT ${x}`)" } } } }] },
+      { "ruleId": "rules.javascript.lang.security.audit.unsafe-formatstring",
+        "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "/src/src/util.ts" },
+          "region": { "startLine": 10, "snippet": { "text": "console.log(`x ${a}`)" } } } }] },
+      { "ruleId": "rules.javascript.lang.security.audit.unsafe-formatstring",
+        "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "/src/src/util.ts" },
+          "region": { "startLine": 25, "snippet": { "text": "console.log(`x   ${a}`)" } } } }] },
+      { "ruleId": "rules.typescript.react.best-practice.react-props-spreading",
+        "locations": [{ "physicalLocation": { "artifactLocation": { "uri": "/src/src/App.tsx" },
+          "region": { "startLine": 7, "snippet": { "text": "<Comp {...props} />" } } } }] }
+    ]
+  }]
+}
