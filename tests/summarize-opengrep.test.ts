@@ -108,3 +108,30 @@ describe('summarize with Opengrep', () => {
     expect(runCli(['report', '--fix-first', dir]).status).toBe(0);
   });
 });
+
+describe('command-aware repository discovery', () => {
+  const dir = () =>
+    makeDir({ ...base(['backend']), 'opengrep-frontend.sarif': { fixture: 'opengrep-sample.sarif' } });
+
+  it('secrets ignores an Opengrep report for another repo', () => {
+    const r = runCli(['secrets', dir()]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe('');
+    expect(r.out).not.toContain('frontend');
+  });
+
+  it('report --fix-first ignores an Opengrep report for another repo', () => {
+    const r = runCli(['report', '--fix-first', dir()]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe('');
+    expect(r.out).not.toContain('frontend');
+  });
+
+  it('summarize still discovers the Opengrep-only repo and reports the gaps', () => {
+    const r = runCli(['summarize', dir()]);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain('INCOMPLETE');
+    expect(sastRow(r.stdout, 'frontend').raw).toBe('3');
+    expect(sastRow(r.stdout, 'backend').raw).toBe('missing');
+  });
+});

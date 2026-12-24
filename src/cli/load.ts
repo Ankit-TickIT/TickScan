@@ -142,6 +142,8 @@ export function loadScans(
       if (SCANNER_LIKE.test(name)) warnings.push({ code: 'UNRECOGNISED_FILE', file: name });
       continue;
     }
+    // Optional scanners the command does not consume must not create repositories (and so false gaps).
+    if (scanner.optional && !tools.includes(scanner.tool)) continue;
     seenTools.add(scanner.tool);
     const id = m[2] ?? '';
     if (isValidRepoId(id)) {
