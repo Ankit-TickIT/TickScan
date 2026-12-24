@@ -1,7 +1,7 @@
 import type { Finding } from './schema.js';
 import { sanitize } from './util.js';
 
-export const TOOL_IDS = ['osv-scanner', 'gitleaks', 'opengrep'] as const;
+export const TOOL_IDS = ['osv-scanner', 'gitleaks', 'opengrep', 'trivy'] as const;
 export type ToolId = (typeof TOOL_IDS)[number];
 
 // Ingestion status is independent of how many findings were produced:
@@ -30,7 +30,10 @@ export type IngestWarning =
   | { code: 'UNRECOGNISED_FILE'; file: string }
   | { code: 'LOCATION_IDENTITY'; tool: ToolId; repo: string; redacted: number; noSecret: number }
   | { code: 'LINE_IDENTITY'; tool: ToolId; repo: string; count: number }
-  | { code: 'FINDINGS_SKIPPED'; tool: ToolId; repo: string; noLocation: number };
+  | { code: 'FINDINGS_SKIPPED'; tool: ToolId; repo: string; noLocation: number }
+  | { code: 'SKIPPED_CLASS'; tool: ToolId; repo: string; class: string; count: number }
+  | { code: 'SKIPPED_ECOSYSTEM'; tool: ToolId; repo: string; type: string; count: number }
+  | { code: 'AMBIGUOUS_ALIAS'; repo: string; count: number };
 
 export interface IngestResult {
   tool: ToolId;
@@ -40,6 +43,9 @@ export interface IngestResult {
   toolVersion?: string; // scanner JSON rarely carries a version, so this is usually unknown
   findingCount?: number; // success only
   skippedNoLocation?: number; // success only: results dropped for lack of a location
+  // success only: Trivy results skipped as unsupported, counted by allow-listed label (never by content)
+  skippedClasses?: Record<string, number>;
+  skippedEcosystems?: Record<string, number>;
   // detail is built only from fixed codes, errno names, positions and schema paths.
   // Never put parser messages or scanner values in it.
   error?: { code: IngestErrorCode; detail?: string };
@@ -130,6 +136,26 @@ export function warningLines(warnings: readonly IngestWarning[], expectedPattern
     for (const w of skipped.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${w.tool} ${safeText(w.repo, 60)}: ${w.noLocation}`);
     const more = skipped.length - MAX_WARNING_REPOS;
     if (more > 0) lines.push(`      +${more} more input(s)`);
+  }
+  const classes = warnings.filter((w): w is Extract<IngestWarning, { code: 'SKIPPED_CLASS' }> => w.code === 'SKIPPED_CLASS');
+  const types = warnings.filter((w): w is Extract<IngestWarning, { code: 'SKIPPED_ECOSYSTEM' }> => w.code === 'SKIPPED_ECOSYSTEM');
+  const skippedLines = (items: { tool: ToolId; repo: string; label: string; count: number }[], what: string) => {
+    if (items.length === 0) return;
+    const total = items.reduce((n, w) => n + w.count, 0);
+    lines.push(`  - ${total} Trivy result(s) were skipped (${what}; only npm dependency vulnerabilities are supported):`);
+    for (const w of items.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${w.tool} ${safeText(w.repo, 60)} ${w.label}: ${w.count}`);
+    const more = items.length - MAX_WARNING_REPOS;
+    if (more > 0) lines.push(`      +${more} more`);
+  };
+  skippedLines(classes.map((w) => ({ ...w, label: w.class })), 'unsupported result class');
+  skippedLines(types.map((w) => ({ ...w, label: w.type })), 'unsupported ecosystem');
+  const ambiguous = warnings.filter((w): w is Extract<IngestWarning, { code: 'AMBIGUOUS_ALIAS' }> => w.code === 'AMBIGUOUS_ALIAS');
+  if (ambiguous.length > 0) {
+    const total = ambiguous.reduce((n, w) => n + w.count, 0);
+    lines.push(`  - ${total} advisory group(s) were not merged across scanners because the aliases were ambiguous:`);
+    for (const w of ambiguous.slice(0, MAX_WARNING_REPOS)) lines.push(`      ${safeText(w.repo, 60)}: ${w.count}`);
+    const more = ambiguous.length - MAX_WARNING_REPOS;
+    if (more > 0) lines.push(`      +${more} more`);
   }
   return lines;
 }

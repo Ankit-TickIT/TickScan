@@ -177,11 +177,12 @@ describe('merge: sources, locations and unions', () => {
       mk({ sources: [{ tool: 'osv-scanner', toolVersion: '2.0' }, { tool: 'trivy' }] }),
       mk({ sources: [{ tool: 'osv-scanner', toolVersion: '1.0' }, { tool: 'osv-scanner', toolVersion: '2.0' }, { tool: 'osv-scanner' }] }),
     );
+    // Two tools merged, so each source also records the severity it reported.
     expect(m.sources).toEqual([
-      { tool: 'osv-scanner' },
-      { tool: 'osv-scanner', toolVersion: '1.0' },
-      { tool: 'osv-scanner', toolVersion: '2.0' },
-      { tool: 'trivy' },
+      { tool: 'osv-scanner', severity: 'high' },
+      { tool: 'osv-scanner', toolVersion: '1.0', severity: 'high' },
+      { tool: 'osv-scanner', toolVersion: '2.0', severity: 'high' },
+      { tool: 'trivy', severity: 'high' },
     ]);
   });
 
@@ -380,7 +381,7 @@ describe('determinism properties', () => {
       title: pick(['t1', 't2', 't3']), confidence: pick([undefined, 'low', 'high']),
       locations: [at(`lock-${i % 5}.json`, pick(['prod', 'dev', 'optional', 'unknown', undefined]), pick([undefined, 1, 2]))],
       sources: [{ tool: pick(['osv-scanner', 'trivy']), toolVersion: pick([undefined, '1', '2']) }],
-      advisoryIds: [pick(['GHSA-a', 'CVE-1', 'GHSA-b'])], fixedIn: [pick(['1.0.1', '10.0.0', '9.9.9'])],
+      advisoryIds: [`${key}-${pick(['a', 'b'])}`], fixedIn: [pick(['1.0.1', '10.0.0', '9.9.9'])],
     });
   });
 

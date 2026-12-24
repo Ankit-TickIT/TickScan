@@ -1,5 +1,5 @@
 import type { Finding, Scope } from './schema.js';
-import { SEVERITY_RANK, byCodeUnit, hash, uniq } from './util.js';
+import { SEVERITY_RANK, byCodeUnit, canonicalAdvisory, escapeKeyPart, hash, uniq } from './util.js';
 
 type Location = Finding['locations'][number];
 type Source = Finding['sources'][number];
@@ -36,17 +36,29 @@ export function reconcileScope(scopes: readonly Scope[]): Scope {
 const optionalCompare = (a: string | number | undefined, b: string | number | undefined): number =>
   a === b ? 0 : a === undefined ? -1 : b === undefined ? 1 : a < b ? -1 : 1;
 
+// Trivy reports no scope, so its location is 'unknown' even where another scanner knows the scope of
+// the same place. Such an unknown location from a Trivy-only finding adds nothing and would be
+// shown as a scope conflict, so it is dropped when a known scope exists for the same path, line and rule.
+// Unknown scopes from any other source are kept.
+const placeOf = (l: Location): string => JSON.stringify([l.path, l.startLine ?? null, l.ruleId ?? null]);
+const isUnscoped = (l: Location): boolean => l.scope === undefined || l.scope === 'unknown';
+const isTrivyOnly = (f: Finding): boolean => f.sources.every((s) => s.tool === 'trivy');
+
 function distinctLocations(list: Finding[]): Location[] {
+  const known = new Set(list.flatMap((f) => f.locations).filter((l) => !isUnscoped(l)).map(placeOf));
   const seen = new Map<string, Location>();
-  for (const l of list.flatMap((f) => f.locations)) {
-    const k = JSON.stringify([l.path, l.startLine ?? null, l.scope ?? null, l.ruleId ?? null]);
-    if (!seen.has(k)) {
-      seen.set(k, {
-        path: l.path,
-        ...(l.startLine !== undefined && { startLine: l.startLine }),
-        ...(l.scope && { scope: l.scope }),
-        ...(l.ruleId !== undefined && { ruleId: l.ruleId }),
-      });
+  for (const f of list) {
+    for (const l of f.locations) {
+      if (isUnscoped(l) && isTrivyOnly(f) && known.has(placeOf(l))) continue;
+      const k = JSON.stringify([l.path, l.startLine ?? null, l.scope ?? null, l.ruleId ?? null]);
+      if (!seen.has(k)) {
+        seen.set(k, {
+          path: l.path,
+          ...(l.startLine !== undefined && { startLine: l.startLine }),
+          ...(l.scope && { scope: l.scope }),
+          ...(l.ruleId !== undefined && { ruleId: l.ruleId }),
+        });
+      }
     }
   }
   return [...seen.values()].sort(
@@ -58,17 +70,21 @@ function distinctLocations(list: Finding[]): Location[] {
   );
 }
 
+// One entry per (tool, toolVersion, rawId). When the same source carries several severities (stamped
+// during a cross-scanner merge), the highest is kept, so the result is the same however the merge is staged.
 function distinctSources(list: Finding[]): Source[] {
   const seen = new Map<string, Source>();
   for (const s of list.flatMap((f) => f.sources)) {
     const k = JSON.stringify([s.tool, s.toolVersion ?? null, s.rawId ?? null]);
-    if (!seen.has(k)) {
-      seen.set(k, {
-        tool: s.tool,
-        ...(s.toolVersion !== undefined && { toolVersion: s.toolVersion }),
-        ...(s.rawId !== undefined && { rawId: s.rawId }),
-      });
-    }
+    const prev = seen.get(k);
+    const severity =
+      prev?.severity === undefined ? s.severity : s.severity === undefined || SEVERITY_RANK[prev.severity] >= SEVERITY_RANK[s.severity] ? prev.severity : s.severity;
+    seen.set(k, {
+      tool: s.tool,
+      ...(s.toolVersion !== undefined && { toolVersion: s.toolVersion }),
+      ...(s.rawId !== undefined && { rawId: s.rawId }),
+      ...(severity !== undefined && { severity }),
+    });
   }
   return [...seen.values()].sort(
     (a, b) => byCodeUnit(a.tool, b.tool) || optionalCompare(a.toolVersion, b.toolVersion) || optionalCompare(a.rawId, b.rawId),
@@ -119,10 +135,83 @@ function mergeGroup(list: Finding[], collidedWith: string | undefined): Finding 
   return merged;
 }
 
+// Joins dependency findings from different scanners that describe the same advisory of the same
+// installed package. Findings are only ever compared inside one (repo, ecosystem, package, version);
+// within it, findings that share at least one advisory id are connected (union-find), so a chain of
+// aliases is followed. A component is merged only when it spans at least two tools and no tool
+// contributes more than one distinct advisory key: otherwise the aliases would equate two advisories
+// that one scanner reports separately, so the component is left as it is and counted as ambiguous.
+// Components made of one tool are never touched, so single-scanner output is unchanged.
+// Merged members share the union of advisory ids, one canonical key and per-source severities, so
+// the normal key merge then joins them. Re-running it on its own output changes nothing.
+export function mergeByAlias(list: Finding[]): { findings: Finding[]; ambiguous: number } {
+  const groups = new Map<string, number[]>();
+  list.forEach((f, i) => {
+    if (f.category !== 'sca' || !f.pkg) return;
+    const g = JSON.stringify([f.repo, f.pkg.ecosystem, f.pkg.name, f.pkg.version]);
+    groups.set(g, [...(groups.get(g) ?? []), i]);
+  });
+  const out = [...list];
+  let ambiguous = 0;
+  for (const indexes of groups.values()) {
+    const parent = indexes.map((_, i) => i);
+    const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x]!)));
+    const firstWith = new Map<string, number>();
+    indexes.forEach((fi, n) => {
+      for (const id of list[fi]!.advisoryIds.map((a) => a.trim()).filter((a) => a !== '')) {
+        const seenAt = firstWith.get(id);
+        if (seenAt === undefined) firstWith.set(id, n);
+        else parent[find(n)] = find(seenAt);
+      }
+    });
+    const components = new Map<number, number[]>();
+    indexes.forEach((fi, n) => components.set(find(n), [...(components.get(find(n)) ?? []), fi]));
+    for (const members of components.values()) {
+      const fs = members.map((i) => list[i]!);
+      const tools = new Set(fs.flatMap((f) => f.sources.map((s) => s.tool)));
+      if (tools.size < 2) continue;
+      const split = [...tools].some((t) => new Set(fs.filter((f) => f.sources.some((s) => s.tool === t)).map((f) => f.key)).size > 1);
+      if (split) {
+        ambiguous++;
+        continue;
+      }
+      const ids = uniq(fs.flatMap((f) => f.advisoryIds.map((a) => a.trim()).filter((a) => a !== ''))).sort(byCodeUnit);
+      const canonical = canonicalAdvisory(ids);
+      if (canonical === undefined) continue;
+      const { ecosystem, name, version } = fs[0]!.pkg!;
+      // Members that already share a key keep it (so existing keys and ids stay); different keys are
+      // unified under the canonical advisory of the whole union.
+      const sharedKey = new Set(fs.map((f) => f.key)).size === 1 ? fs[0]!.key : undefined;
+      const key = sharedKey ?? ['sca', ecosystem, name, version, canonical].map(escapeKeyPart).join('|');
+      for (const i of members) {
+        const f = list[i]!;
+        out[i] = {
+          ...f,
+          key,
+          id: f.key === key ? f.id : `sca-${hash(`${f.repo}|${key}`, 10)}`,
+          advisoryIds: ids,
+        };
+      }
+    }
+  }
+  return { findings: out, ambiguous };
+}
+
 // Partition by repo, then key, then identity. Findings that share a repo and key but differ in
 // identity are never merged; they keep a stable secondary identity (an id suffix derived from the
 // identity itself, so it does not depend on input order). Output is sorted for determinism.
-export function mergeFindings(list: Finding[]): Finding[] {
+// Every dependency finding records the severity each source reported before anything is merged,
+// so how findings are staged cannot change which severity a source gets.
+const stampSourceSeverity = (list: Finding[]): Finding[] =>
+  list.map((f) =>
+    f.category === 'sca' && f.pkg ? { ...f, sources: f.sources.map((s) => ({ ...s, severity: s.severity ?? f.severity })) } : f,
+  );
+
+export function mergeFindings(input: Finding[]): Finding[] {
+  return mergeByKey(mergeByAlias(mergeByKey(stampSourceSeverity(input))).findings);
+}
+
+export function mergeByKey(list: Finding[]): Finding[] {
   const tree = new Map<string, Map<string, Map<string, Finding[]>>>();
   for (const f of list) {
     const keys = tree.get(f.repo) ?? new Map();

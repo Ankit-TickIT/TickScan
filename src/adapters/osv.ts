@@ -25,6 +25,7 @@ const OsvOutput = z.object({
                 .array(
                   z.object({
                     id: z.string(),
+                    aliases: z.array(z.string()).optional(),
                     summary: z.string().optional(),
                     affected: z.array(z.any()).optional(),
                   }),
@@ -90,7 +91,7 @@ export function osvToFindings(raw: unknown, repo: string, toolVersion?: string):
             score,
             locations: [{ path: lockfile, scope }],
             pkg: { ecosystem, name, version, scope },
-            advisoryIds: uniq(g.ids.map((i) => i.trim()).filter((i) => i !== '')).sort(byCodeUnit),
+            advisoryIds: uniq([...g.ids, ...vulns.flatMap((v) => v.aliases ?? [])].map((i) => i.trim()).filter((i) => i !== '')).sort(byCodeUnit),
             fixedIn: fixedVersions(vulns, name),
             sources: [{ tool: 'osv-scanner', toolVersion }],
           }),

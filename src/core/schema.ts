@@ -52,6 +52,9 @@ export const Finding = z.object({
   ruleId: z.string().optional(), // display rule; when several rules matched, the lexically smallest
   identity: Identity.optional(),
   fixedIn: z.array(z.string()).default([]),
-  sources: z.array(z.object({ tool: z.string(), toolVersion: z.string().optional(), rawId: z.string().optional() })).min(1),
+  // severity is the severity this source reported; it is only stamped when findings from several tools merge.
+  sources: z
+    .array(z.object({ tool: z.string(), toolVersion: z.string().optional(), rawId: z.string().optional(), severity: Severity.optional() }))
+    .min(1),
 });
 export type Finding = z.infer<typeof Finding>;
