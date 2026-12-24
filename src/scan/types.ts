@@ -55,7 +55,41 @@ export interface ScanJob {
   acceptedExitCodes: readonly number[]; // some scanners exit non-zero when they find something
 }
 
-export type UnavailableReason = 'NO_RUNTIME' | 'NO_IMAGE' | 'NO_INPUT';
+export type UnavailableReason = 'NO_RUNTIME' | 'NO_IMAGE' | 'NO_INPUT' | 'NO_CONFIG' | 'NO_RULES';
+
+// The planner's decision of what should run. It carries no command line: ScanJob.spec needs scanner flags,
+// which a later stage builds from a PlannedScan. Paths are host paths; `manifests` and `sourceDirs` are
+// repo-relative POSIX paths.
+export interface PlannedScan {
+  tool: ToolId;
+  repo: string;
+  root: string;
+  runtime: ScannerRuntime;
+  executable: string;
+  image?: string;
+  inputs: {
+    manifests?: string[]; // lockfiles only (OSV, Trivy)
+    sourceDirs?: string[]; // Opengrep
+    rulesDir?: string; // Opengrep
+    gitHistory?: boolean; // Gitleaks: .git was found, so history can be scanned
+  };
+  outputPath: string;
+  timeoutMs: number;
+  maxOutputBytes: number;
+}
+
+// A scanner that is not planned. DISABLED is the user's choice; every other reason is a gap the runner must
+// report (an attempted:false `unavailable` outcome), never `not_run`.
+export interface PlanSkip {
+  tool: ToolId;
+  repo: string;
+  reason: 'DISABLED' | UnavailableReason;
+}
+
+export interface ScanPlan {
+  scans: PlannedScan[];
+  skipped: PlanSkip[];
+}
 
 // `attempted` is explicit so a failed optional scanner is never reported as not_run.
 export type ScanOutcome =
